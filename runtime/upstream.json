@@ -1,0 +1,24 @@
+{
+ "upstream": [
+  {
+   "name": "libretro-fbneo",
+   "display_name": "FinalBurn Neo (libretro/FBNeo)",
+   "repo": "https://github.com/libretro/FBNeo",
+   "commit": "a60bc9f09865d36704296aad0e8d0dbe7d528957",
+   "filename": "fbneo-a60bc9f0.tar.gz",
+   "url": "https://github.com/libretro/FBNeo/archive/a60bc9f09865d36704296aad0e8d0dbe7d528957.tar.gz",
+   "sha256": "b5d1aa6f21facbf967403a3a372f672af6750eeb8de1e22c87b4934711a1885e",
+   "license": "FBNeo Non-Commercial / MAME License (see /usr/share/doc/libretro-fbneo/copyright)"
+  },
+  {
+   "name": "libretro-mame2003-plus",
+   "display_name": "MAME 2003-Plus (libretro/mame2003-plus-libretro)",
+   "repo": "https://github.com/libretro/mame2003-plus-libretro",
+   "commit": "b713018f26dcc26c68bbca8cbe1665fd21a42388",
+   "filename": "mame2003-plus-b713018f.tar.gz",
+   "url": "https://github.com/libretro/mame2003-plus-libretro/archive/b713018f26dcc26c68bbca8cbe1665fd21a42388.tar.gz",
+   "sha256": "06a4756f91c3455b08d80bd4828812d3f17f8c50fcc9c0958836389b746b3785",
+   "license": "MAME 0.78 Non-Commercial License (see /usr/share/doc/libretro-mame2003-plus/copyright)"
+  }
+ ]
+}

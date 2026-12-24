@@ -1,0 +1,100 @@
+load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
+load(
+    ":defs.bzl",
+    "core_build",
+    "dlopen_probe_build",
+    "retroarch_build",
+    "retroarch_launcher",
+    "retroarch_runtime",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "bookworm_packages.lock.json",
+    "build_packages.lock.json",
+    "runtime_packages.lock.json",
+    "sources.lock.json",
+    "test_packages.lock.json",
+    "upstream.json",
+])
+
+debian_rootfs(
+    name = "build-root",
+    bootstrap_busybox = "@bookworm//:bootstrap/bin/busybox",
+    debs = "@bookworm//:debs",
+    tags = ["manual"],
+)
+
+retroarch_build(
+    name = "retroarch",
+    build_debs = "@forky_build//:debs",
+    out = "retroarch-aarch64.tar.gz",
+    root = ":build-root",
+    source_files = "@retroarch_source//:files",
+)
+
+core_build(
+    name = "fbneo",
+    build_debs = "@forky_build//:debs",
+    build_script = ":build_fbneo.sh",
+    cpus = 6,
+    mem = 6144,
+    mnemonic = "FBNeoBuild",
+    out = "fbneo-aarch64.tar.gz",
+    root = ":build-root",
+    source_tar = "@fbneo_src//file",
+)
+
+core_build(
+    name = "mame2003_plus",
+    build_debs = "@forky_build//:debs",
+    build_script = ":build_mame2003_plus.sh",
+    cpus = 6,
+    mem = 6144,
+    mnemonic = "Mame2003PlusBuild",
+    out = "mame2003-plus-aarch64.tar.gz",
+    root = ":build-root",
+    source_tar = "@mame2003_plus_src//file",
+)
+
+retroarch_launcher(
+    name = "launcher",
+    srcs = [
+        "//src:bios.c",
+        "//src:bios.h",
+        "//src:cli.c",
+        "//src:cli.h",
+        "//src:container.c",
+        "//src:container.h",
+        "//src:input_cfg.c",
+        "//src:input_cfg.h",
+        "//src:main.c",
+    ],
+    build_debs = "@forky_build//:debs",
+    out = "launch",
+    root = ":build-root",
+)
+
+dlopen_probe_build(
+    name = "dlopen_probe_bin",
+    src = "//tests:dlopen_probe.c",
+    build_debs = "@forky_build//:debs",
+    out = "dlopen_probe",
+    root = ":build-root",
+)
+
+retroarch_runtime(
+    name = "runtime",
+    core_options_cfg = "//config:core-options.cfg",
+    defaults_cfg = "//config:defaults.cfg",
+    fbneo = ":fbneo",
+    gizlet_cfg = "//config:gizlet.cfg",
+    launcher = ":launcher",
+    license_file = "//:LICENSE",
+    mame2003_plus = ":mame2003_plus",
+    out = "runtime.sqfs",
+    retroarch = ":retroarch",
+    root = ":build-root",
+    runtime_debs = "@forky_runtime//:debs",
+)

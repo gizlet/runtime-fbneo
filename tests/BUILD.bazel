@@ -1,0 +1,27 @@
+load("//runtime:defs.bzl", "retroarch_vm_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "dlopen_probe.c",
+])
+
+retroarch_vm_test(
+    name = "smoke_test",
+    src = "smoke.sh",
+    cpus = 4,
+    data = [
+        "//runtime:dlopen_probe_bin",
+        "//runtime:launcher",
+        "//runtime:runtime",
+        "@forky_test//:debs",
+        "@forky_test//:standalone_debs",
+    ],
+    guest_args = [
+        "$(rootpath //runtime:runtime)",
+        "$(rootpath //runtime:launcher)",
+        "$(rootpath //runtime:dlopen_probe_bin)",
+    ],
+    mem = 4096,
+    root = "//runtime:build-root",
+)
