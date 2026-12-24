@@ -725,8 +725,9 @@ static int stage_optional_host_cfg(const char *host_or_container_path,
                                    const char *staging_ra_dir,
                                    int idx, char out_container_path[PATH_MAX]) {
     if (strncmp(host_or_container_path, "/save/", 6) == 0 ||
-        strncmp(host_or_container_path, "/run/", 5) == 0 ||
-        strncmp(host_or_container_path, "/usr/", 5) == 0) {
+        strncmp(host_or_container_path, CONTAINER_CONTENT_DIR "/", sizeof(CONTAINER_CONTENT_DIR)) == 0 ||
+        strncmp(host_or_container_path, CONTAINER_RA_RUN_DIR "/", sizeof(CONTAINER_RA_RUN_DIR)) == 0 ||
+        strncmp(host_or_container_path, CONTAINER_RA_SHARE "/", sizeof(CONTAINER_RA_SHARE)) == 0) {
         snprintf(out_container_path, PATH_MAX, "%s", host_or_container_path);
         return 0;
     }
@@ -1336,6 +1337,7 @@ int run_retroarch_container(const RunConfig *cfg) {
 
     RunConfig resolved = *cfg;
     resolved.dir = canon_dir;
+    resolved.entry = canon_entry + dir_len + 1;
     resolved.save = canon_save;
 
     pid_t ns_pid = fork();

@@ -202,9 +202,11 @@ with open(sys.argv[5], "wb") as f:
     f.write(b"user-owned-bios")
 PY
 
-# Plant hostile symlinks inside content to verify traversal protection.
+# Plant hostile symlinks inside content to verify traversal protection, plus an
+# in-dir absolute symlink to verify canonical entry translation.
 ln -s /etc/passwd "$content/bios/evil_escape.zip"
 ln -s /etc/passwd "$content/roms/escape_entry.zip"
+ln -s "$content/roms/arcade_test.zip" "$content/roms/in_dir_abs_link.zip"
 chmod -R a+rX,a-w "$content"
 chmod 0755 "$mock_bin"
 
@@ -347,6 +349,7 @@ grep -Fxq 'video_rotation = "0"' "$save/captured_gizlet.cfg" || fail "missing vi
 grep -Fxq 'fbneo-vertical-mode = "disabled"' "$save/retroarch-core-options.cfg" || fail "missing fbneo-vertical-mode default"
 grep -Fxq 'mame2003-plus_tate_mode = "disabled"' "$save/retroarch-core-options.cfg" || fail "missing mame2003-plus_tate_mode default"
 grep -Fxq 'input_enable_hotkey = "nul"' "$save/captured_launch.cfg" || fail "expected input_enable_hotkey = nul for arcade"
+grep -Fxq 'input_pause_toggle = "nul"' "$save/captured_launch.cfg" || fail "expected input_pause_toggle = nul (no collision with KeyP Start)"
 grep -Fxq 'input_menu_toggle = "z"' "$save/captured_launch.cfg" || fail "expected L2 keyboard menu toggle"
 grep -Fxq 'input_toggle_fast_forward = "c"' "$save/captured_launch.cfg" || fail "expected R2 keyboard fast forward"
 grep -Fxq 'input_select_btn = "8"' "$save/captured_autoconfig.cfg" || fail "expected Select = Coin btn 8"
@@ -356,18 +359,19 @@ if grep -q '^input_enable_hotkey_btn' "$save/captured_autoconfig.cfg"; then
     fail "unexpected input_enable_hotkey_btn in arcade autoconfig"
 fi
 
-# Verify --core mame2003_plus routes .zip intact to mame2003_plus_libretro.so.
+# Verify --core mame2003_plus routes .zip intact to mame2003_plus_libretro.so,
+# and in-dir absolute symlink entry resolves to canonical container path.
 PATH="$mock_bin:$PATH" \
     GIZLET_RUNTIME_1="$rt1" \
     GIZLET_RUNNER_ROOT="$probe_root" \
     "$launch_bin" run \
         --dir="$content" \
-        --entry="roms/arcade_test.zip" \
+        --entry="roms/in_dir_abs_link.zip" \
         --save="$save" \
         -- --core mame2003_plus
 grep -Fq '/usr/lib/aarch64-linux-gnu/libretro/mame2003_plus_libretro.so /run/content/roms/arcade_test.zip' "$save/probe_out.txt" || {
     cat "$save/probe_out.txt" >&2
-    fail "--core mame2003_plus did not route intact .zip to mame2003_plus_libretro.so"
+    fail "--core mame2003_plus did not route canonicalized .zip to mame2003_plus_libretro.so"
 }
 
 step "Verify real RetroArch loads fbneo_libretro.so and mame2003_plus_libretro.so inside container"

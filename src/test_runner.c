@@ -189,6 +189,17 @@ static void test_input_cfg(void) {
     assert_line(l1, "input_enable_hotkey = \"nul\"");
     assert_line(l1, "input_menu_toggle = \"z\"");
     assert_line(l1, "input_toggle_fast_forward = \"c\"");
+    assert_line(l1, "input_pause_toggle = \"nul\"");
+    assert_line(l1, "input_toggle_slowmotion = \"nul\"");
+    assert_line(l1, "input_hold_slowmotion = \"nul\"");
+    assert_line(l1, "input_movie_record_toggle = \"nul\"");
+    assert_line(l1, "input_cheat_toggle = \"nul\"");
+    assert_line(l1, "input_netplay_game_watch = \"nul\"");
+    assert_line(l1, "input_rewind = \"nul\"");
+    assert_line(l1, "input_toggle_fullscreen = \"nul\"");
+    assert_line(l1, "input_frame_advance = \"nul\"");
+    assert_line(l1, "input_reset = \"nul\"");
+    assert_line(l1, "input_exit_emulator = \"nul\"");
     assert_line(a1, "input_b_btn = \"0\"");
     assert_line(a1, "input_a_btn = \"1\"");
     assert_line(a1, "input_select_btn = \"8\"");

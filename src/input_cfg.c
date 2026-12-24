@@ -583,8 +583,52 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
     fprintf(lf, "input_enable_hotkey = \"nul\"\n");
     fprintf(lf, "input_menu_toggle = \"%s\"\n", key_l2);
     fprintf(lf, "input_toggle_fast_forward = \"%s\"\n", key_r2);
-    fprintf(lf, "input_load_state = \"nul\"\n");
-    fprintf(lf, "input_save_state = \"nul\"\n");
+    /*
+     * With input_enable_hotkey disabled so L2/R2 work directly without a
+     * modifier, explicitly unbind RetroArch's default single-key hotkeys
+     * (e.g. 'p' pause, 'e' slowmotion, 'o' record, 'i' netplay, 'u' cheat,
+     * 'k' frame-advance, 'r' rewind, 'f' fullscreen) so they cannot collide
+     * with arcade gameplay keys.
+     */
+    static const char *const UNBOUND_KBD_HOTKEYS[] = {
+        "input_pause_toggle",
+        "input_reset",
+        "input_exit_emulator",
+        "input_load_state",
+        "input_save_state",
+        "input_state_slot_increase",
+        "input_state_slot_decrease",
+        "input_rewind",
+        "input_hold_fast_forward",
+        "input_hold_slowmotion",
+        "input_toggle_slowmotion",
+        "input_frame_advance",
+        "input_toggle_fullscreen",
+        "input_screenshot",
+        "input_audio_mute",
+        "input_movie_record_toggle",
+        "input_streaming_toggle",
+        "input_shader_next",
+        "input_shader_prev",
+        "input_cheat_toggle",
+        "input_cheat_index_plus",
+        "input_cheat_index_minus",
+        "input_netplay_game_watch",
+        "input_netplay_host_toggle",
+        "input_fps_toggle",
+        "input_grab_mouse_toggle",
+        "input_game_focus_toggle",
+        "input_disk_eject_toggle",
+        "input_disk_next",
+        "input_disk_prev",
+        "input_volume_up",
+        "input_volume_down",
+        "input_overlay_next",
+        "input_ai_service",
+    };
+    for (size_t i = 0; i < sizeof(UNBOUND_KBD_HOTKEYS) / sizeof(UNBOUND_KBD_HOTKEYS[0]); i++) {
+        fprintf(lf, "%s = \"nul\"\n", UNBOUND_KBD_HOTKEYS[i]);
+    }
 
     if (ferror(lf) || fclose(lf) != 0) {
         snprintf(err, err_cap, "input-config: failed writing %s", launch_path);
