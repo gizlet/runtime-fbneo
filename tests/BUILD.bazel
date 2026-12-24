@@ -3,6 +3,8 @@ load("//runtime:defs.bzl", "retroarch_vm_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "alsa_pipewire_stub.c",
+    "alsa_probe.c",
     "dlopen_probe.c",
 ])
 
@@ -11,8 +13,10 @@ retroarch_vm_test(
     src = "smoke.sh",
     cpus = 4,
     data = [
-        "//runtime:dlopen_probe_bin",
+        "//runtime:alsa_probe",
+        "//runtime:dlopen_probe",
         "//runtime:launcher",
+        "//runtime:libasound_module_pcm_pipewire.so",
         "//runtime:runtime",
         "@forky_test//:debs",
         "@forky_test//:standalone_debs",
@@ -20,7 +24,9 @@ retroarch_vm_test(
     guest_args = [
         "$(rootpath //runtime:runtime)",
         "$(rootpath //runtime:launcher)",
-        "$(rootpath //runtime:dlopen_probe_bin)",
+        "$(rootpath //runtime:dlopen_probe)",
+        "$(rootpath //runtime:alsa_probe)",
+        "$(rootpath //runtime:libasound_module_pcm_pipewire.so)",
     ],
     mem = 4096,
     root = "//runtime:build-root",

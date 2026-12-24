@@ -13,6 +13,8 @@ set -eu
 sqfs=$1
 launch_bin=$2
 dlopen_probe=$3
+alsa_probe=$4
+alsa_pw_stub=$5
 
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/fbneo-smoke.XXXXXX")
 noatime_mnt=""
@@ -100,6 +102,17 @@ if [ ! -e "$rt1/lib/ld-linux-aarch64.so.1" ]; then
 fi
 [ -f "$rt1/lib/ld-linux-aarch64.so.1" ] || fail "Runtime 1 fixture lacks ld-linux-aarch64.so.1"
 [ -d "$rt1_unpack/usr/share/alsa" ] && cp -a "$rt1_unpack/usr/share/alsa" "$rt1/share/alsa"
+mkdir -p "$rt1/lib/alsa-lib" "$rt1/share/alsa"
+cp "$alsa_pw_stub" "$rt1/lib/alsa-lib/libasound_module_pcm_pipewire.so"
+chmod 0644 "$rt1/lib/alsa-lib/libasound_module_pcm_pipewire.so"
+cat >> "$rt1/share/alsa/alsa.conf" <<'EOF'
+
+pcm.gizlet_pw_probe {
+    type pipewire
+}
+EOF
+chmod 0755 "$work"
+chmod -R a+rX "$rt1" "$rootfs"
 
 qemu_bin="$qemu_unpack/usr/bin/qemu-aarch64"
 [ -x "$qemu_bin" ] || fail "missing qemu-aarch64 from qemu-user deb"
@@ -192,7 +205,8 @@ PY
 # Plant hostile symlinks inside content to verify traversal protection.
 ln -s /etc/passwd "$content/bios/evil_escape.zip"
 ln -s /etc/passwd "$content/roms/escape_entry.zip"
-chmod -R a-w "$content"
+chmod -R a+rX,a-w "$content"
+chmod 0755 "$mock_bin"
 
 # Host-side check: symlinked --entry escaping --dir must be rejected before container start.
 if GIZLET_RUNTIME_1="$rt1" GIZLET_RUNNER_ROOT="$rootfs" \
@@ -271,12 +285,19 @@ set -eu
     [ -L /save/system/pgm.zip ] && printf 'BIOS_PGM=%s\n' "$(/bin/readlink /save/system/pgm.zip)"
     [ -e /save/system/evil_escape.zip ] || [ -L /save/system/evil_escape.zip ] && printf 'BIOS_EVIL=1\n' || printf 'BIOS_EVIL=0\n'
     [ -f /save/system/user_bios.zip ] && [ ! -L /save/system/user_bios.zip ] && printf 'BIOS_USER=%s\n' "$(/bin/cat /save/system/user_bios.zip)"
+    /bin/cat /proc/self/status > /save/captured_status.txt
+    if ( : > /run/content/should_fail ) 2>/dev/null; then
+        printf 'CONTENT_WRITABLE=1\n'
+    else
+        printf 'CONTENT_WRITABLE=0\n'
+    fi
     /bin/cat /run/retroarch/launch.cfg > /save/captured_launch.cfg
     /bin/cat /run/retroarch/autoconfig/r36s_Gamepad.cfg > /save/captured_autoconfig.cfg
     /bin/cat /usr/share/gizlet-fbneo/gizlet.cfg > /save/captured_gizlet.cfg
 } > /save/probe_out.txt
 EOF
 chmod 0755 "$probe_root/usr/bin/retroarch"
+chmod -R a+rX "$probe_root"
 
 PATH="$mock_bin:$PATH" \
     GIZLET_RUNTIME_1="$rt1" \
@@ -294,6 +315,31 @@ grep -Fxq 'BIOS_NEOGEO=/run/content/bios/neogeo.zip' "$save/probe_out.txt" || fa
 grep -Fxq 'BIOS_PGM=/run/content/pgm.zip' "$save/probe_out.txt" || fail "missing /save/system/pgm.zip symlink"
 grep -Fxq 'BIOS_EVIL=0' "$save/probe_out.txt" || fail "hostile symlink evil_escape.zip was staged into /save/system"
 grep -Fxq 'BIOS_USER=user-owned-bios' "$save/probe_out.txt" || fail "user_bios.zip in /save/system was overwritten"
+grep -Fxq 'CONTENT_WRITABLE=0' "$save/probe_out.txt" || fail "/run/content unexpectedly writable"
+
+# Verify host-root privilege drop (UID/GID 65534 + zero caps + NoNewPrivs=1).
+grep -Eq '^NoNewPrivs:[[:space:]]*1$' "$save/captured_status.txt" || {
+    cat "$save/captured_status.txt" >&2
+    fail "child lacks NoNewPrivs=1"
+}
+for cap_field in CapInh CapPrm CapEff CapBnd CapAmb; do
+    grep -Eq "^${cap_field}:[[:space:]]*0000000000000000\$" "$save/captured_status.txt" || {
+        cat "$save/captured_status.txt" >&2
+        fail "child has non-zero ${cap_field}"
+    }
+done
+uid_map_line=$(tr -s ' \t' ' ' < /proc/self/uid_map | sed 's/^ //;s/ $//')
+if [ "$(id -u)" -eq 0 ] && [ "$uid_map_line" = "0 0 4294967295" ]; then
+    grep -Eq '^Uid:[[:space:]]*65534[[:space:]]+65534[[:space:]]+65534[[:space:]]+65534$' "$save/captured_status.txt" || {
+        cat "$save/captured_status.txt" >&2
+        fail "host-root launch did not drop to UID 65534"
+    }
+    grep -Eq '^Gid:[[:space:]]*65534[[:space:]]+65534[[:space:]]+65534[[:space:]]+65534$' "$save/captured_status.txt" || {
+        cat "$save/captured_status.txt" >&2
+        fail "host-root launch did not drop to GID 65534"
+    }
+    echo "Host-root privilege drop ok: UID/GID 65534, zero caps, NoNewPrivs=1"
+fi
 
 # Verify vertical arcade auto-rotation & arcade controls.
 grep -Fxq 'video_allow_rotate = "true"' "$save/captured_gizlet.cfg" || fail "missing video_allow_rotate = true"
@@ -409,11 +455,14 @@ for cmd in /proc/[0-9]*/cmdline; do
     fi
 done
 
-step "Verify PipeWire environment variables and optional /run/pipewire ro bind mount"
+step "Verify PipeWire/ALSA environment variables, ALSA plugin resolution, and optional /run/pipewire ro bind mount"
 cat > "$probe_root/usr/bin/retroarch" <<'EOF'
 #!/bin/sh
 set -eu
 {
+    printf 'ALSA_CONFIG_DIR=%s\n' "${ALSA_CONFIG_DIR:-}"
+    printf 'ALSA_CONFIG_PATH=%s\n' "${ALSA_CONFIG_PATH:-}"
+    printf 'ALSA_PLUGIN_DIR=%s\n' "${ALSA_PLUGIN_DIR:-}"
     printf 'PIPEWIRE_RUNTIME_DIR=%s\n' "${PIPEWIRE_RUNTIME_DIR:-}"
     printf 'PIPEWIRE_CONFIG_DIR=%s\n' "${PIPEWIRE_CONFIG_DIR:-}"
     printf 'PIPEWIRE_MODULE_DIR=%s\n' "${PIPEWIRE_MODULE_DIR:-}"
@@ -443,10 +492,35 @@ mkdir -p "$pw_save_absent"
 GIZLET_RUNTIME_1="$rt1" \
     GIZLET_RUNNER_ROOT="$probe_root" \
     "$launch_bin" run --dir="$content" --entry="roms/arcade_test.zip" --save="$pw_save_absent" -- --core fbneo
+grep -Fxq 'ALSA_CONFIG_DIR=/data/device/runtime/1/share/alsa' "$pw_save_absent/pw_probe.txt" || fail "missing ALSA_CONFIG_DIR"
+grep -Fxq 'ALSA_CONFIG_PATH=/data/device/runtime/1/share/alsa/alsa.conf' "$pw_save_absent/pw_probe.txt" || fail "missing ALSA_CONFIG_PATH"
+grep -Fxq 'ALSA_PLUGIN_DIR=/data/device/runtime/1/lib/alsa-lib' "$pw_save_absent/pw_probe.txt" || fail "missing ALSA_PLUGIN_DIR"
 grep -Fxq 'PIPEWIRE_RUNTIME_DIR=/run/pipewire' "$pw_save_absent/pw_probe.txt" || fail "missing PIPEWIRE_RUNTIME_DIR"
 grep -Fxq 'PIPEWIRE_CONFIG_DIR=/data/device/runtime/1/share/pipewire' "$pw_save_absent/pw_probe.txt" || fail "missing PIPEWIRE_CONFIG_DIR"
 grep -Fxq 'PIPEWIRE_MODULE_DIR=/data/device/runtime/1/lib/pipewire-0.3' "$pw_save_absent/pw_probe.txt" || fail "missing PIPEWIRE_MODULE_DIR"
 grep -Fxq 'SPA_PLUGIN_DIR=/data/device/runtime/1/lib/spa-0.2' "$pw_save_absent/pw_probe.txt" || fail "missing SPA_PLUGIN_DIR"
+
+# Verify libasound.so.2 inside the container loads PipeWire ALSA plugin from Runtime 1 via ALSA_PLUGIN_DIR.
+alsa_probe_root=$work/alsa_probe_root
+cp -a "$rootfs" "$alsa_probe_root"
+cp "$alsa_probe" "$alsa_probe_root/usr/bin/retroarch"
+chmod 0755 "$alsa_probe_root/usr/bin/retroarch"
+chmod -R a+rX "$alsa_probe_root"
+alsa_save=$work/alsa_save
+mkdir -p "$alsa_save"
+GIZLET_RUNTIME_1="$rt1" \
+    GIZLET_RUNNER_ROOT="$alsa_probe_root" \
+    "$launch_bin" run --dir="$content" --entry="roms/arcade_test.zip" --save="$alsa_save" -- --core fbneo \
+    > "$work/alsa_probe.out" 2>&1 || {
+        cat "$work/alsa_probe.out" >&2
+        fail "alsa_probe inside container failed"
+    }
+[ -f "$alsa_save/alsa_plugin_opened.txt" ] || {
+    cat "$work/alsa_probe.out" >&2
+    fail "libasound did not load libasound_module_pcm_pipewire.so from Runtime 1 via ALSA_PLUGIN_DIR"
+}
+grep -Fxq 'ALSA_PIPEWIRE_PLUGIN_LOADED=1' "$alsa_save/alsa_plugin_opened.txt" || fail "unexpected alsa_plugin_opened.txt"
+echo "ALSA Runtime 1 PipeWire plugin resolution ok"
 if [ ! -e /run/pipewire ]; then
     grep -Fxq 'PW_DIR=0' "$pw_save_absent/pw_probe.txt" || fail "expected /run/pipewire absent when host lacks it"
 

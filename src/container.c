@@ -19,6 +19,7 @@ int run_retroarch_container(const RunConfig *cfg) {
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <linux/capability.h>
 #include <poll.h>
@@ -500,18 +501,167 @@ static int wait_status_to_code(int status) {
     return 1;
 }
 
-static void drop_child_caps(bool userns_mode) {
-    (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (!userns_mode) return;
+#ifndef CAP_SETPCAP
+#define CAP_SETPCAP 8
+#endif
 
-    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+static void drop_bounding_caps(void) {
+    /* Drop every capability from the bounding set; drop CAP_SETPCAP last since
+     * PR_CAPBSET_DROP itself requires CAP_SETPCAP. */
     for (int cap = 0; cap < 64; cap++) {
+        if (cap == CAP_SETPCAP) continue;
         (void)prctl(PR_CAPBSET_DROP, cap, 0, 0, 0);
     }
+    (void)prctl(PR_CAPBSET_DROP, CAP_SETPCAP, 0, 0, 0);
+}
+
+static int drop_child_caps(void) {
+    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+    drop_bounding_caps();
+
     struct __user_cap_header_struct hdr = {.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
     struct __user_cap_data_struct data[2];
     memset(data, 0, sizeof(data));
-    (void)syscall(SYS_capset, &hdr, data);
+    if (syscall(SYS_capset, &hdr, data) != 0) {
+        return -1;
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static bool is_id_mapped(const char *map_path, unsigned long target_id) {
+    FILE *f = fopen(map_path, "re");
+    if (!f) return false;
+    unsigned long inside = 0, outside = 0, len = 0;
+    bool mapped = false;
+    while (fscanf(f, "%lu %lu %lu", &inside, &outside, &len) == 3) {
+        if (target_id >= inside && len > 0 && (target_id - inside) < len) {
+            mapped = true;
+            break;
+        }
+    }
+    fclose(f);
+    return mapped;
+}
+
+static bool can_switch_to_nobody(void) {
+    if (geteuid() != 0) return false;
+    if (!is_id_mapped("/proc/self/uid_map", 65534) ||
+        !is_id_mapped("/proc/self/gid_map", 65534)) {
+        return false;
+    }
+    FILE *f = fopen("/proc/self/setgroups", "re");
+    if (f) {
+        char buf[32] = "";
+        bool denied = (fgets(buf, sizeof(buf), f) != NULL && strncmp(buf, "deny", 4) == 0);
+        fclose(f);
+        if (denied) return false;
+    }
+    return true;
+}
+
+static void add_dev_group(gid_t gid, gid_t *groups, size_t *n_groups, size_t max_groups) {
+    if (gid == 0) return;
+    for (size_t i = 0; i < *n_groups; i++) {
+        if (groups[i] == gid) return;
+    }
+    if (*n_groups < max_groups) {
+        groups[(*n_groups)++] = gid;
+    }
+}
+
+static void collect_dev_groups(const char *dir, gid_t *groups, size_t *n_groups, size_t max_groups) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char p[PATH_MAX];
+        if (!fmt_path(p, sizeof(p), "%s/%s", dir, de->d_name)) continue;
+        struct stat st;
+        if (stat(p, &st) == 0 && S_ISCHR(st.st_mode) && st.st_gid != 0) {
+            add_dev_group(st.st_gid, groups, n_groups, max_groups);
+        }
+    }
+    closedir(d);
+}
+
+static void collect_sock_group(const char *path, gid_t *groups, size_t *n_groups, size_t max_groups) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_gid != 0) {
+        add_dev_group(st.st_gid, groups, n_groups, max_groups);
+    }
+}
+
+static int chown_tree_safe_fd(int dirfd, uid_t uid, gid_t gid, int depth) {
+    if (depth > 32) {
+        errno = ELOOP;
+        return -1;
+    }
+    struct stat dir_st;
+    if (fstat(dirfd, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    if ((dir_st.st_uid != uid || dir_st.st_gid != gid) && fchown(dirfd, uid, gid) != 0) {
+        return -1;
+    }
+    int list_fd = dup(dirfd);
+    if (list_fd < 0) return -1;
+    DIR *d = fdopendir(list_fd);
+    if (!d) {
+        close(list_fd);
+        return -1;
+    }
+    rewinddir(d);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        struct stat st;
+        if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            closedir(d);
+            return -1;
+        }
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            int sub_fd = openat(dirfd, de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sub_fd < 0) {
+                closedir(d);
+                return -1;
+            }
+            int rc = chown_tree_safe_fd(sub_fd, uid, gid, depth + 1);
+            close(sub_fd);
+            if (rc != 0) {
+                closedir(d);
+                return -1;
+            }
+        } else {
+            if (st.st_nlink > 1) {
+                fprintf(stderr, "launch: refusing hard-linked file during privilege drop: %s\n", de->d_name);
+                errno = EPERM;
+                closedir(d);
+                return -1;
+            }
+            if (st.st_uid != uid || st.st_gid != gid) {
+                if (fchownat(dirfd, de->d_name, uid, gid, AT_SYMLINK_NOFOLLOW) != 0) {
+                    closedir(d);
+                    return -1;
+                }
+            }
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static int chown_dir_nobody(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = chown_tree_safe_fd(fd, 65534, 65534, 0);
+    close(fd);
+    return rc;
 }
 
 static bool find_runner_sqfs(char out[PATH_MAX]) {
@@ -600,6 +750,9 @@ typedef struct {
     const char *runner_sqfs;
     const char *input_sh;
     bool userns_mode;
+    bool drop_nobody;
+    const gid_t *dev_groups;
+    size_t n_dev_groups;
     int parent_liveness_fd;
     SignalMonitor *signals;
 } SupervisorCtx;
@@ -883,7 +1036,37 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         signal_monitor_close(ctx->signals);
         (void)setpgid(0, 0);
         (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
-        drop_child_caps(ctx->userns_mode);
+
+        if (ctx->drop_nobody) {
+            if (chown_dir_nobody(CONTAINER_SAVE_DIR) != 0 ||
+                chown_dir_nobody(CONTAINER_RA_RUN_DIR) != 0 ||
+                chown_dir_nobody("/tmp/retroarch-cache") != 0) {
+                fprintf(stderr, "launch: chown writable dirs for nobody: %s\n", strerror(errno));
+                _exit(1);
+            }
+            /* Drop bounding set while CAP_SETPCAP is still held, then switch to 65534:65534. */
+            drop_bounding_caps();
+            if (setgroups(ctx->n_dev_groups, ctx->dev_groups) != 0) {
+                fprintf(stderr, "launch: setgroups: %s\n", strerror(errno));
+                _exit(1);
+            }
+            if (setgid(65534) != 0 || setuid(65534) != 0) {
+                fprintf(stderr, "launch: drop root privileges: %s\n", strerror(errno));
+                _exit(1);
+            }
+            if (geteuid() == 0 || getegid() == 0) {
+                fputs("launch: failed to drop root privileges\n", stderr);
+                _exit(1);
+            }
+        } else if (!ctx->userns_mode) {
+            fputs("launch: refusing to execute RetroArch with host-root privileges\n", stderr);
+            _exit(1);
+        }
+
+        if (drop_child_caps() != 0) {
+            fprintf(stderr, "launch: drop child capabilities: %s\n", strerror(errno));
+            _exit(1);
+        }
         if (chdir(CONTAINER_SAVE_DIR) != 0) _exit(127);
 
         char content_entry[PATH_MAX];
@@ -928,6 +1111,7 @@ static int run_pid1_supervisor(const SupervisorCtx *ctx) {
         envp[ec++] = "GBM_BACKENDS_PATH=" CONTAINER_RUNTIME_1 "/lib/gbm";
         envp[ec++] = "ALSA_CONFIG_DIR=" CONTAINER_RUNTIME_1 "/share/alsa";
         envp[ec++] = "ALSA_CONFIG_PATH=" CONTAINER_RUNTIME_1 "/share/alsa/alsa.conf";
+        envp[ec++] = "ALSA_PLUGIN_DIR=" CONTAINER_RUNTIME_1 "/lib/alsa-lib";
         envp[ec++] = "PIPEWIRE_RUNTIME_DIR=/run/pipewire";
         envp[ec++] = "PIPEWIRE_CONFIG_DIR=" CONTAINER_RUNTIME_1 "/share/pipewire";
         envp[ec++] = "PIPEWIRE_MODULE_DIR=" CONTAINER_RUNTIME_1 "/lib/pipewire-0.3";
@@ -1088,6 +1272,16 @@ int run_retroarch_container(const RunConfig *cfg) {
 
     bool need_userns = !is_root;
     bool userns_mode = need_userns || is_in_user_namespace();
+    bool drop_nobody = can_switch_to_nobody();
+    gid_t dev_groups[32];
+    size_t n_dev_groups = 0;
+    dev_groups[n_dev_groups++] = 65534;
+    if (drop_nobody) {
+        collect_dev_groups("/dev/dri", dev_groups, &n_dev_groups, 32);
+        collect_dev_groups("/dev/input", dev_groups, &n_dev_groups, 32);
+        collect_dev_groups("/dev/snd", dev_groups, &n_dev_groups, 32);
+        collect_sock_group("/run/pipewire/pipewire-0", dev_groups, &n_dev_groups, 32);
+    }
     if (need_userns) {
         uid_t uid = geteuid();
         gid_t gid = getegid();
@@ -1164,6 +1358,9 @@ int run_retroarch_container(const RunConfig *cfg) {
             .runner_sqfs = has_runner_root ? NULL : runner_sqfs,
             .input_sh = input_sh,
             .userns_mode = userns_mode,
+            .drop_nobody = drop_nobody,
+            .dev_groups = dev_groups,
+            .n_dev_groups = n_dev_groups,
             .parent_liveness_fd = liveness[0],
             .signals = &signals,
         };

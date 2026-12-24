@@ -77,11 +77,15 @@ retroarch_launcher(
 )
 
 dlopen_probe_build(
-    name = "dlopen_probe_bin",
-    src = "//tests:dlopen_probe.c",
+    name = "test_probes",
     build_debs = "@forky_build//:debs",
-    out = "dlopen_probe",
+    out_alsa = "alsa_probe",
+    out_dlopen = "dlopen_probe",
+    out_stub = "libasound_module_pcm_pipewire.so",
     root = ":build-root",
+    src_alsa = "//tests:alsa_probe.c",
+    src_dlopen = "//tests:dlopen_probe.c",
+    src_stub = "//tests:alsa_pipewire_stub.c",
 )
 
 retroarch_runtime(

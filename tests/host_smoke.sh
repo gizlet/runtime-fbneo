@@ -90,7 +90,9 @@ for p in sys.argv[1:]:
     with zipfile.ZipFile(p, "w") as zf:
         zf.writestr("placeholder.txt", b"dummy")
 PY
-chmod -R a-w "$content"
+chmod 0755 "$work"
+chmod -R a+rX "$rt1" "$pkg"
+chmod -R a+rX,a-w "$content"
 
 # 1. Non-root without GIZLET_RUNNER_ROOT must fail cleanly.
 if [ "$(id -u)" -ne 0 ]; then
@@ -102,7 +104,8 @@ if [ "$(id -u)" -ne 0 ]; then
     grep -q 'GIZLET_RUNNER_ROOT' "$work/refused.err"
 fi
 
-# 2. Root self-mounted runtime.sqfs (`bin/launch` loop-mounts runtime.sqfs itself).
+# 2. Root self-mounted runtime.sqfs (`bin/launch` loop-mounts runtime.sqfs itself,
+#    then drops host-root privileges to UID/GID 65534 with zero caps and NoNewPrivs=1).
 save_root=$work/save-root
 mkdir -p "$save_root"
 cat > "$save_root/headless.cfg" <<'EOF'
@@ -116,6 +119,8 @@ sudo GIZLET_RUNTIME_1="$rt1" "$pkg/bin/launch" run \
     -- --core fbneo --max-frames=5 --verbose --appendconfig /save/headless.cfg || true
 grep -Fq 'Loading dynamic libretro core from:' "$save_root/logs/retroarch.log" || fail "root self-mount did not load fbneo core"
 ! grep -Fq 'Failed to open libretro core' "$save_root/logs/retroarch.log" || fail "root self-mount failed to dlopen fbneo"
+[ "$(stat -c %u "$save_root/logs/retroarch.log")" = "65534" ] || fail "root self-mount did not drop RetroArch UID to 65534"
+[ "$(stat -c %g "$save_root/logs/retroarch.log")" = "65534" ] || fail "root self-mount did not drop RetroArch GID to 65534"
 
 # 3. Non-root UID 20001 + NoNewPrivs=1 + umask 007 + unwritable HOME/TMPDIR + noatime mount.
 sudo mount -t squashfs -o loop,ro,nodev,nosuid,noatime "$pkg/runtime.sqfs" "$mnt"

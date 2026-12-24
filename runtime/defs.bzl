@@ -123,11 +123,15 @@ retroarch_launcher = rule(
 )
 
 def _dlopen_probe_build_impl(ctx):
-    out = ctx.outputs.out
+    out_dlopen = ctx.outputs.out_dlopen
+    out_alsa = ctx.outputs.out_alsa
+    out_stub = ctx.outputs.out_stub
     inputs = {
         ctx.file._script: "build_dlopen_probe.sh",
         ctx.file._sysroot: "build_sysroot.sh",
-        ctx.file.src: "src/dlopen_probe.c",
+        ctx.file.src_dlopen: "src/dlopen_probe.c",
+        ctx.file.src_alsa: "src/alsa_probe.c",
+        ctx.file.src_stub: "src/alsa_pipewire_stub.c",
     }
     for deb in ctx.files.build_debs:
         inputs[deb] = "debs/" + deb.basename
@@ -135,23 +139,32 @@ def _dlopen_probe_build_impl(ctx):
         ctx,
         root_disk = ctx.file.root,
         inputs = inputs,
-        outputs = [out],
-        command = ["/bin/sh", "/in/build_dlopen_probe.sh", _package_path(ctx, out)],
+        outputs = [out_dlopen, out_alsa, out_stub],
+        command = [
+            "/bin/sh",
+            "/in/build_dlopen_probe.sh",
+            _package_path(ctx, out_dlopen),
+            _package_path(ctx, out_alsa),
+            _package_path(ctx, out_stub),
+        ],
         env = _ENV,
         cpus = 2,
         mem = 2048,
-        mnemonic = "DlopenProbeBuild",
-        progress_message = "Compiling ARM64 dlopen probe %{output}",
+        mnemonic = "TestProbesBuild",
+        progress_message = "Compiling ARM64 test probes",
     )
-    return [DefaultInfo(files = depset([out]), executable = out)]
+    return [DefaultInfo(files = depset([out_dlopen, out_alsa, out_stub]))]
 
 dlopen_probe_build = rule(
     implementation = _dlopen_probe_build_impl,
-    executable = True,
     attrs = KRUN_ATTRS | {
         "build_debs": attr.label(mandatory = True, allow_files = [".deb"]),
-        "src": attr.label(mandatory = True, allow_single_file = [".c"]),
-        "out": attr.output(mandatory = True),
+        "src_dlopen": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "src_alsa": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "src_stub": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "out_dlopen": attr.output(mandatory = True),
+        "out_alsa": attr.output(mandatory = True),
+        "out_stub": attr.output(mandatory = True),
         "root": attr.label(mandatory = True, allow_single_file = True, cfg = "exec"),
         "_script": attr.label(default = ":build_dlopen_probe.sh", allow_single_file = True),
         "_sysroot": attr.label(default = ":build_sysroot.sh", allow_single_file = True),
