@@ -1,0 +1,23 @@
+id = "io.gizlet.runtime-fbneo"
+name = "FBNeo & MAME Arcade Runtime"
+version = "0.1.0"
+kind = "runtime"
+description = "Shared RetroArch 1.22.2 + FinalBurn Neo and MAME 2003-Plus arcade runtime for Gizlet OS (FBNeo, Neo Geo, CPS1/2/3, MAME), reusing Runtime 1."
+color = "#D94E2A"
+license = "GPL-3.0-or-later"
+runtime = 1
+
+[names]
+zh-CN = "FBNeo & MAME 街机运行时"
+
+[descriptions]
+zh-CN = "复用 Runtime 1 的质子 OS 共享街机运行时，基于 RetroArch 1.22.2、FinalBurn Neo 与 MAME 2003-Plus（支持 FBNeo、Neo Geo、CPS1/2/3 与 MAME）。"
+
+[links]
+website = "https://github.com/gizlet/runtime-fbneo"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/launch"
+rootfs = "runtime.sqfs"
