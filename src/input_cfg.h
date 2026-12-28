@@ -20,7 +20,9 @@ int resolve_gizlet_input_sh(char **out_buf, char *err, size_t err_cap);
 /*
  * Parses `gizlet input resolve --sh` text and writes arcade-tuned configs:
  *   <out_dir>/launch.cfg
- *   <out_dir>/autoconfig/r36s_Gamepad.cfg
+ *   <out_dir>/autoconfig/r36s_Gamepad.cfg               (physical R36S/RG353 layout)
+ *   <out_dir>/autoconfig/Microsoft_X-Box_360_pad.cfg    (gizlet-inputd virtual pad)
+ *   <out_dir>/autoconfig/<other kernel pads>.cfg        (detected, R36S layout)
  *
  * Arcade mapping:
  *   - Fn (guide) is never bound (reserved for Gizlet OS).

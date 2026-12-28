@@ -203,22 +203,22 @@ static bool valid_deadzone(const char *s) {
     return end && *end == '\0' && v >= 0.0 && v <= 0.9;
 }
 
-static const char *pos_to_btn(const char *tok, size_t len) {
-    for (size_t i = 0; i < sizeof(POS_BTNS) / sizeof(POS_BTNS[0]); i++) {
-        if (strlen(POS_BTNS[i].pos) == len && strncmp(tok, POS_BTNS[i].pos, len) == 0) {
-            return POS_BTNS[i].btn;
+static const char *pos_to_btn_in(const PosBtn *table, size_t n, const char *tok, size_t len) {
+    for (size_t i = 0; i < n; i++) {
+        if (strlen(table[i].pos) == len && strncmp(tok, table[i].pos, len) == 0) {
+            return table[i].btn;
         }
     }
     return NULL;
 }
 
-static const char *first_btn(const char *list) {
+static const char *first_btn_in(const PosBtn *table, size_t n, const char *list) {
     if (!list || !list[0]) return "";
     const char *cur = list;
     while (*cur) {
         const char *comma = strchr(cur, ',');
         size_t len = comma ? (size_t)(comma - cur) : strlen(cur);
-        const char *btn = pos_to_btn(cur, len);
+        const char *btn = pos_to_btn_in(table, n, cur, len);
         if (btn) return btn;
         if (!comma) break;
         cur = comma + 1;
@@ -464,6 +464,361 @@ static int parse_sh_payload(const char *sh_text, KvStore *store, char *err, size
     return 0;
 }
 
+/* ---------- kernel gamepad detection (non-R36S handhelds) ---------- */
+
+/*
+ * RetroArch's udev joypad autoconfig matches the kernel device name and/or
+ * the USB VID/PID (task_autodetect.c: +20 for a name match, +30 for VID/PID).
+ * Historically this runtime only generated an autoconfig for the R36S gamepad
+ * identity, so on other handhelds RetroArch reported "<name> (vid/pid) not
+ * configured" and the pad stayed completely unmapped. Two identities matter:
+ *
+ *   1. "Microsoft X-Box 360 pad" (vendor 1118 / product 654): the virtual pad
+ *      Gizlet OS's gizlet-inputd exposes inside every app (SDL_GAMECONTROLLERCONFIG
+ *      is derived from the same canonical Xbox 360 layout). Newer Launcher
+ *      releases ship it on every handheld, so it is always written.
+ *   2. "Anbernic RG353 Joypad" (vendor 18507 / product 4352): the physical pad
+ *      on RG353V/RG353V-era base systems without gizlet-inputd. Its evdev
+ *      key/axis layout is identical to r36s_Gamepad (BTN_SOUTH..BTN_THUMBR plus
+ *      BTN_TRIGGER_HAPPY1-4 for the D-pad; ABS_X/Y/RX/RY), so it reuses that
+ *      table. It is detected from /proc/bus/input/devices; unknown pads fall
+ *      back to the same table so they are at least playable.
+ *
+ * The historical r36s_Gamepad.cfg is still written for compatibility.
+ */
+
+/* BTN_SOUTH / BTN_GAMEPAD, bit 0x130 = 304: only real gamepads set it. */
+#define GAMEPAD_KEY_BIT 304u
+
+#define MAX_DETECTED_GAMEPADS 4
+
+typedef struct {
+    char name[128];    /* kernel input device name */
+    char vendor[16];   /* decimal vendor id string */
+    char product[16];  /* decimal product id string */
+    char stem[96];     /* sanitized autoconfig file stem */
+} GamepadIdentity;
+
+/*
+ * Returns true when `bit` is set in an input bitmap such as
+ * "B: KEY=f00000000 0 0 0 7fdb000000000000 0 0 0 0". The kernel prints one
+ * whitespace-separated hex field per unsigned long (64 bits on aarch64) with
+ * leading zeros suppressed, so field i covers bits [64*i, 64*i+64). Token
+ * widths therefore vary; a 16-digit token is one field, not two 32-bit words.
+ */
+static bool hex_bitmap_bit_set(const char *caps, unsigned bit) {
+    char buf[2048];
+    snprintf(buf, sizeof(buf), "%s", caps);
+    const unsigned bits_per_field = 64u;
+    unsigned field = 0;
+    for (char *tok = strtok(buf, " \t\r\n"); tok != NULL; tok = strtok(NULL, " \t\r\n"), field++) {
+        const unsigned base = field * bits_per_field;
+        if (bit < base) return false;
+        if (bit >= base + bits_per_field) continue;
+        const size_t len = strlen(tok);
+        if (len == 0 || len > 16) return false;
+        /* nibble index inside this field, counted from the least significant */
+        const size_t nibble = (bit - base) / 4u;
+        if (nibble >= len) return false;
+        const unsigned shift = (bit - base) % 4u;
+        const char c = tok[len - 1 - nibble];
+        int v;
+        if (c >= '0' && c <= '9') v = c - '0';
+        else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+        else return false;
+        return ((v >> shift) & 1) != 0;
+    }
+    return false;
+}
+
+static void sanitize_stem(const char *name, char *out, size_t cap) {
+    size_t n = 0;
+    for (const char *p = name; *p != '\0' && n + 1 < cap; p++) {
+        unsigned char c = (unsigned char)*p;
+        out[n++] = isalnum(c) ? (char)c : '_';
+    }
+    out[n] = '\0';
+    if (out[0] == '\0') snprintf(out, cap, "gamepad");
+}
+
+/*
+ * Button numbering used by RetroArch's udev joypad driver
+ * (input/drivers_joypad/udev_joypad.c): evdev key codes are scanned in the
+ * fixed order KEY_UP..KEY_DOWN, BTN_MISC..KEY_MAX, then the remaining ranges,
+ * and every key the device reports gets the next consecutive index. The index
+ * therefore depends on *which* keys a pad exposes, not on the code itself.
+ *
+ * r36s/RG353 physical pads report BTN_SOUTH..BTN_THUMBR (13 keys) plus
+ * BTN_TRIGGER_HAPPY1-4 for the D-pad, so south=0 ... start=9, mode=10,
+ * L3=11, R3=12, dpad=13..16. That is the table below (and POS_BTNS).
+ *
+ * gizlet-inputd's virtual "Microsoft X-Box 360 pad" reports only
+ * BTN_SOUTH/EAST/NORTH/WEST, BTN_TL/TR (L1/R1), BTN_SELECT, BTN_START,
+ * BTN_THUMBL/THUMBR (L3/R3) and no BTN_MODE: 11 keys, so south=0, east=1,
+ * north=2, west=3, L1=4, R1=5, select=6, start=7, L3=9, R3=10. Index 8 is
+ * never produced (nothing between start and L3 is reported); the system Fn
+ * key lives on the physical pad and is consumed by Gizlet OS, so it is not
+ * bound here either. L2/R2 are analog ABS_Z/ABS_RZ axes, not keys.
+ */
+typedef struct {
+    const PosBtn *btns;         /* position -> RetroArch button index */
+    size_t nbtns;
+    const char *(*dpad)(const char *pos); /* "h0up" etc. for hat pads, NULL for button dpads */
+    int right_stick_x;          /* ABS index of right stick X, or -1 */
+    int right_stick_y;
+    int l2_axis;                /* ABS index of analog L2, or -1 (button L2) */
+    int r2_axis;
+} PadLayout;
+
+/*
+ * X-Box 360 pad axes, as enumerated by udev_joypad.c (ascending ABS code,
+ * skipping ABS_HAT0X..ABS_HAT3Y): ABS_X=0, ABS_Y=1, ABS_Z(LT)=2, ABS_RX=3,
+ * ABS_RY=4, ABS_RZ(RT)=5. The D-pad is ABS_HAT0X/Y -> h0up/h0down/h0left/h0right.
+ */
+static const PosBtn XBOX360_BTNS[] = {
+    {"south", "0"},
+    {"east", "1"},
+    {"north", "2"},
+    {"west", "3"},
+    {"left_shoulder", "4"},
+    {"right_shoulder", "5"},
+    {"back", "6"},
+    {"start", "7"},
+    {"left_stick", "9"},
+    {"right_stick", "10"},
+};
+
+static const char *xbox360_dpad(const char *pos) {
+    if (strcmp(pos, "dpad_up") == 0) return "h0up";
+    if (strcmp(pos, "dpad_down") == 0) return "h0down";
+    if (strcmp(pos, "dpad_left") == 0) return "h0left";
+    if (strcmp(pos, "dpad_right") == 0) return "h0right";
+    return NULL;
+}
+
+static const PadLayout LAYOUT_R36S = {
+    POS_BTNS, sizeof(POS_BTNS) / sizeof(POS_BTNS[0]),
+    NULL,          /* D-pad is BTN_TRIGGER_HAPPY -> ordinary buttons 13..16 */
+    2, 3,          /* right stick on ABS_RX/ABS_RY = indices 2/3 */
+    -1, -1,        /* L2/R2 are digital buttons (BTN_TL2/BTN_TR2 = 6/7) */
+};
+
+static const PadLayout LAYOUT_XBOX360 = {
+    XBOX360_BTNS, sizeof(XBOX360_BTNS) / sizeof(XBOX360_BTNS[0]),
+    xbox360_dpad,  /* D-pad is ABS_HAT0 -> h0up/h0down/h0left/h0right */
+    3, 4,          /* right stick on ABS_RX/ABS_RY = indices 3/4 */
+    2, 5,          /* L2/R2 analog: ABS_Z=2, ABS_RZ=5 */
+};
+
+/* First dpad position in `list` as a hat token ("h0up") via the layout, or "". */
+static const char *first_hat(const PadLayout *layout, const char *list) {
+    if (!layout->dpad || !list || !list[0]) return "";
+    const char *cur = list;
+    while (*cur) {
+        const char *comma = strchr(cur, ',');
+        size_t len = comma ? (size_t)(comma - cur) : strlen(cur);
+        char tok[32];
+        if (len < sizeof(tok)) {
+            memcpy(tok, cur, len);
+            tok[len] = '\0';
+            const char *hat = layout->dpad(tok);
+            if (hat) return hat;
+        }
+        if (!comma) break;
+        cur = comma + 1;
+    }
+    return "";
+}
+
+/*
+ * Collects every input device whose KEY bitmap includes BTN_SOUTH/BTN_GAMEPAD.
+ * Returns 0 when /proc/bus/input/devices could be read (even if no gamepad
+ * was found), -1 when it could not be opened.
+ */
+static int detect_gamepads(GamepadIdentity *pads, size_t cap, size_t *count) {
+    *count = 0;
+    FILE *f = fopen("/proc/bus/input/devices", "re");
+    if (!f) return -1;
+
+    char name[128] = "";
+    char vendor[16] = "";
+    char product[16] = "";
+    char line[2048];
+    while (fgets(line, sizeof(line), f) != NULL) {
+        if (strncmp(line, "I:", 2) == 0) {
+            const char *v = strstr(line, "Vendor=");
+            const char *p = strstr(line, "Product=");
+            if (v != NULL && p != NULL) {
+                snprintf(vendor, sizeof(vendor), "%lu", strtoul(v + 7, NULL, 16));
+                snprintf(product, sizeof(product), "%lu", strtoul(p + 8, NULL, 16));
+            }
+        } else if (strncmp(line, "N:", 2) == 0) {
+            const char *start = strstr(line, "Name=\"");
+            if (start != NULL) {
+                start += 6;
+                const char *end = strchr(start, '"');
+                size_t n = end != NULL ? (size_t)(end - start) : strlen(start);
+                if (n >= sizeof(name)) n = sizeof(name) - 1;
+                memcpy(name, start, n);
+                name[n] = '\0';
+            }
+        } else if (strncmp(line, "B: KEY=", 7) == 0) {
+            /* The KEY bitmap ends an input entry: evaluate, then reset. */
+            if (hex_bitmap_bit_set(line + 7, GAMEPAD_KEY_BIT) &&
+                name[0] != '\0' && *count < cap) {
+                bool dup = false;
+                for (size_t i = 0; i < *count; i++) {
+                    if (strcmp(pads[i].name, name) == 0) dup = true;
+                }
+                if (!dup) {
+                    GamepadIdentity *pad = &pads[(*count)++];
+                    snprintf(pad->name, sizeof(pad->name), "%s", name);
+                    snprintf(pad->vendor, sizeof(pad->vendor), "%s", vendor);
+                    snprintf(pad->product, sizeof(pad->product), "%s", product);
+                    sanitize_stem(name, pad->stem, sizeof(pad->stem));
+                }
+            }
+            name[0] = '\0';
+            vendor[0] = '\0';
+            product[0] = '\0';
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+/*
+ * Writes one RetroArch udev autoconfig with the given device identity and the
+ * shared arcade button mapping resolved from `store`, numbered per `layout`.
+ */
+static int write_gamepad_autoconfig(const char *path,
+                                    const char *device_name,
+                                    const char *display_name,
+                                    const char *vendor_id,
+                                    const char *product_id,
+                                    const KvStore *store,
+                                    bool swap_ab,
+                                    const PadLayout *layout,
+                                    char *err, size_t err_cap) {
+    FILE *af = fopen(path, "w");
+    if (!af) {
+        snprintf(err, err_cap, "input-config: failed creating %s: %s", path, strerror(errno));
+        return -1;
+    }
+
+    const PosBtn *bt = layout->btns;
+    const size_t nbt = layout->nbtns;
+
+    /*
+     * When GIZLET_SWAP_AB_RESOLVED=1, menu_swap_ok_cancel_buttons = "true"
+     * flips Menu OK/Cancel on RetroArch's UI layer. Swap A/B back in the
+     * RetroPad autoconfig so menus do not double-swap and arcade face buttons
+     * keep their expected positions.
+     */
+    const char *btn_a = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_A"));
+    const char *btn_b = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_B"));
+    if (swap_ab) {
+        const char *tmp = btn_a;
+        btn_a = btn_b;
+        btn_b = tmp;
+    }
+    const char *btn_x = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_X"));
+    const char *btn_y = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_Y"));
+    const char *btn_l1 = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_L1"));
+    const char *btn_r1 = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_R1"));
+    /* On layouts with analog triggers L2/R2 are axes, never buttons. */
+    const char *btn_l2 = layout->l2_axis < 0 ? first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_L2")) : "";
+    const char *btn_r2 = layout->r2_axis < 0 ? first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_R2")) : "";
+    const char *btn_select = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_SELECT"));
+    const char *btn_start = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_START"));
+    const char *btn_l3 = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_L3"));
+    const char *btn_r3 = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_R3"));
+    /* Hat D-pads are "h0up" etc.; button D-pads go through the table. */
+    const char *btn_up, *btn_down, *btn_left, *btn_right;
+    if (layout->dpad) {
+        btn_up = first_hat(layout, kv_get(store, "GIZLET_GAMEPAD_UP"));
+        btn_down = first_hat(layout, kv_get(store, "GIZLET_GAMEPAD_DOWN"));
+        btn_left = first_hat(layout, kv_get(store, "GIZLET_GAMEPAD_LEFT"));
+        btn_right = first_hat(layout, kv_get(store, "GIZLET_GAMEPAD_RIGHT"));
+    } else {
+        btn_up = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_UP"));
+        btn_down = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_DOWN"));
+        btn_left = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_LEFT"));
+        btn_right = first_btn_in(bt, nbt, kv_get(store, "GIZLET_GAMEPAD_RIGHT"));
+    }
+
+    fprintf(af, "input_driver = \"udev\"\n");
+    fprintf(af, "input_device = \"%s\"\n", device_name);
+    fprintf(af, "input_device_display_name = \"%s\"\n", display_name);
+    fprintf(af, "input_vendor_id = \"%s\"\n", vendor_id);
+    fprintf(af, "input_product_id = \"%s\"\n", product_id);
+
+    /*
+     * Arcade gamepad layout:
+     *   - Fn (guide) is reserved for Gizlet OS (never emitted).
+     *   - Select is Coin (input_select_btn), not input_enable_hotkey_btn.
+     *   - L2 is Quick Menu (input_menu_toggle_btn), R2 is Fast Forward
+     *     (input_toggle_fast_forward_btn), omitted from input_l2/r2_btn so
+     *     they do not double-trigger core actions.
+     */
+    const struct {
+        const char *opt;
+        const char *val;
+    } PAD_BTNS[] = {
+        {"input_b_btn", btn_b},
+        {"input_a_btn", btn_a},
+        {"input_x_btn", btn_x},
+        {"input_y_btn", btn_y},
+        {"input_l_btn", btn_l1},
+        {"input_r_btn", btn_r1},
+        {"input_select_btn", btn_select},
+        {"input_start_btn", btn_start},
+        {"input_l3_btn", btn_l3},
+        {"input_r3_btn", btn_r3},
+        {"input_up_btn", btn_up},
+        {"input_down_btn", btn_down},
+        {"input_left_btn", btn_left},
+        {"input_right_btn", btn_right},
+    };
+    for (size_t i = 0; i < sizeof(PAD_BTNS) / sizeof(PAD_BTNS[0]); i++) {
+        if (PAD_BTNS[i].val[0]) {
+            fprintf(af, "%s = \"%s\"\n", PAD_BTNS[i].opt, PAD_BTNS[i].val);
+        }
+    }
+
+    /* Left stick is ABS_X/ABS_Y = indices 0/1 on every supported pad. */
+    fprintf(af, "input_l_x_plus_axis = \"+0\"\n");
+    fprintf(af, "input_l_x_minus_axis = \"-0\"\n");
+    fprintf(af, "input_l_y_plus_axis = \"+1\"\n");
+    fprintf(af, "input_l_y_minus_axis = \"-1\"\n");
+    if (layout->right_stick_x >= 0 && layout->right_stick_y >= 0) {
+        fprintf(af, "input_r_x_plus_axis = \"+%d\"\n", layout->right_stick_x);
+        fprintf(af, "input_r_x_minus_axis = \"-%d\"\n", layout->right_stick_x);
+        fprintf(af, "input_r_y_plus_axis = \"+%d\"\n", layout->right_stick_y);
+        fprintf(af, "input_r_y_minus_axis = \"-%d\"\n", layout->right_stick_y);
+    }
+
+    /*
+     * L2 -> Quick Menu, R2 -> Fast Forward. RetroArch binds carry a button
+     * and an axis slot (retro_keybind.joykey / joyaxis); autoconfig fills
+     * them from the "_btn" and "_axis" keys respectively. Digital triggers
+     * are button indices, analog triggers go to the "_axis" key as a
+     * positive half-axis ("+2" / "+5" on the X-Box 360 layout).
+     */
+    if (layout->l2_axis >= 0) fprintf(af, "input_menu_toggle_axis = \"+%d\"\n", layout->l2_axis);
+    else if (btn_l2[0]) fprintf(af, "input_menu_toggle_btn = \"%s\"\n", btn_l2);
+    if (layout->r2_axis >= 0) fprintf(af, "input_toggle_fast_forward_axis = \"+%d\"\n", layout->r2_axis);
+    else if (btn_r2[0]) fprintf(af, "input_toggle_fast_forward_btn = \"%s\"\n", btn_r2);
+
+    if (ferror(af) || fclose(af) != 0) {
+        snprintf(err, err_cap, "input-config: failed writing %s", path);
+        return -1;
+    }
+    (void)chmod(path, 0600);
+    return 0;
+}
+
 int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
                               const char *browse_dir, char *err, size_t err_cap) {
     if (!browse_dir || !browse_dir[0]) {
@@ -637,98 +992,72 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
     }
     (void)chmod(launch_path, 0600);
 
-    FILE *af = fopen(autoconfig_path, "w");
-    if (!af) {
-        snprintf(err, err_cap, "input-config: failed creating %s: %s", autoconfig_path, strerror(errno));
+    if (write_gamepad_autoconfig(autoconfig_path, "r36s_Gamepad", "R36S",
+                                 "1", "4488", &store, swap_ab, &LAYOUT_R36S,
+                                 err, err_cap) != 0) {
         kv_free(&store);
         return -1;
     }
 
     /*
-     * When GIZLET_SWAP_AB_RESOLVED=1, menu_swap_ok_cancel_buttons = "true"
-     * flips Menu OK/Cancel on RetroArch's UI layer. Swap A/B back in the
-     * RetroPad autoconfig so menus do not double-swap and arcade face buttons
-     * keep their expected positions.
+     * Gizlet OS's gizlet-inputd virtual pad. Newer Launcher releases expose
+     * it inside every app on every handheld, so write it unconditionally
+     * rather than relying on detection: detection would miss it when the pad
+     * appears after this runs, and an extra profile is harmless otherwise.
      */
-    const char *btn_a = first_btn(kv_get(&store, "GIZLET_GAMEPAD_A"));
-    const char *btn_b = first_btn(kv_get(&store, "GIZLET_GAMEPAD_B"));
-    if (swap_ab) {
-        const char *tmp = btn_a;
-        btn_a = btn_b;
-        btn_b = tmp;
+    char xbox_path[4096];
+    if (snprintf(xbox_path, sizeof(xbox_path), "%s/autoconfig/Microsoft_X-Box_360_pad.cfg",
+                 out_dir) >= (int)sizeof(xbox_path)) {
+        snprintf(err, err_cap, "input-config: output path too long");
+        kv_free(&store);
+        return -1;
     }
-    const char *btn_x = first_btn(kv_get(&store, "GIZLET_GAMEPAD_X"));
-    const char *btn_y = first_btn(kv_get(&store, "GIZLET_GAMEPAD_Y"));
-    const char *btn_l1 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_L1"));
-    const char *btn_r1 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_R1"));
-    const char *btn_l2 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_L2"));
-    const char *btn_r2 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_R2"));
-    const char *btn_select = first_btn(kv_get(&store, "GIZLET_GAMEPAD_SELECT"));
-    const char *btn_start = first_btn(kv_get(&store, "GIZLET_GAMEPAD_START"));
-    const char *btn_l3 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_L3"));
-    const char *btn_r3 = first_btn(kv_get(&store, "GIZLET_GAMEPAD_R3"));
-    const char *btn_up = first_btn(kv_get(&store, "GIZLET_GAMEPAD_UP"));
-    const char *btn_down = first_btn(kv_get(&store, "GIZLET_GAMEPAD_DOWN"));
-    const char *btn_left = first_btn(kv_get(&store, "GIZLET_GAMEPAD_LEFT"));
-    const char *btn_right = first_btn(kv_get(&store, "GIZLET_GAMEPAD_RIGHT"));
-
-    fprintf(af, "input_driver = \"udev\"\n");
-    fprintf(af, "input_device = \"r36s_Gamepad\"\n");
-    fprintf(af, "input_device_display_name = \"R36S\"\n");
-    fprintf(af, "input_vendor_id = \"1\"\n");
-    fprintf(af, "input_product_id = \"4488\"\n");
+    if (write_gamepad_autoconfig(xbox_path, "Microsoft X-Box 360 pad", "Gizlet Virtual Pad",
+                                 "1118", "654", &store, swap_ab, &LAYOUT_XBOX360,
+                                 err, err_cap) != 0) {
+        kv_free(&store);
+        return -1;
+    }
 
     /*
-     * Arcade gamepad layout:
-     *   - Fn (guide) is reserved for Gizlet OS (never emitted).
-     *   - Select is Coin (input_select_btn), not input_enable_hotkey_btn.
-     *   - L2 is Quick Menu (input_menu_toggle_btn), R2 is Fast Forward
-     *     (input_toggle_fast_forward_btn), omitted from input_l2/r2_btn so
-     *     they do not double-trigger core actions.
+     * Generate an autoconfig for every other gamepad the kernel exposes so
+     * handhelds without gizlet-inputd (e.g. Anbernic RG353V, "Anbernic RG353
+     * Joypad", vendor 18507 / product 4352) get a matching udev autoconfig
+     * instead of RetroArch's "<name> (vid/pid) not configured" with dead
+     * buttons. Known identities get their own layout; unknown ones fall back
+     * to the R36S table so they are at least playable. Detection failure is
+     * non-fatal: r36s_Gamepad.cfg and Microsoft_X-Box_360_pad.cfg are already
+     * on disk.
      */
-    const struct {
-        const char *opt;
-        const char *val;
-    } PAD_BTNS[] = {
-        {"input_b_btn", btn_b},
-        {"input_a_btn", btn_a},
-        {"input_x_btn", btn_x},
-        {"input_y_btn", btn_y},
-        {"input_l_btn", btn_l1},
-        {"input_r_btn", btn_r1},
-        {"input_select_btn", btn_select},
-        {"input_start_btn", btn_start},
-        {"input_l3_btn", btn_l3},
-        {"input_r3_btn", btn_r3},
-        {"input_up_btn", btn_up},
-        {"input_down_btn", btn_down},
-        {"input_left_btn", btn_left},
-        {"input_right_btn", btn_right},
-    };
-    for (size_t i = 0; i < sizeof(PAD_BTNS) / sizeof(PAD_BTNS[0]); i++) {
-        if (PAD_BTNS[i].val[0]) {
-            fprintf(af, "%s = \"%s\"\n", PAD_BTNS[i].opt, PAD_BTNS[i].val);
+    GamepadIdentity pads[MAX_DETECTED_GAMEPADS];
+    size_t n_pads = 0;
+    if (detect_gamepads(pads, MAX_DETECTED_GAMEPADS, &n_pads) == 0) {
+        for (size_t i = 0; i < n_pads; i++) {
+            const PadLayout *layout = &LAYOUT_R36S;
+            if (strcmp(pads[i].name, "r36s_Gamepad") == 0 &&
+                strcmp(pads[i].vendor, "1") == 0 &&
+                strcmp(pads[i].product, "4488") == 0) {
+                continue; /* identical to the default autoconfig above */
+            }
+            if (strcmp(pads[i].name, "Microsoft X-Box 360 pad") == 0 &&
+                strcmp(pads[i].vendor, "1118") == 0 &&
+                strcmp(pads[i].product, "654") == 0) {
+                continue; /* identical to the virtual pad autoconfig above */
+            }
+            char pad_path[4096];
+            if (snprintf(pad_path, sizeof(pad_path), "%s/autoconfig/%s.cfg",
+                         out_dir, pads[i].stem) >= (int)sizeof(pad_path)) {
+                continue;
+            }
+            if (write_gamepad_autoconfig(pad_path, pads[i].name, pads[i].name,
+                                         pads[i].vendor, pads[i].product,
+                                         &store, swap_ab, layout, err, err_cap) != 0) {
+                kv_free(&store);
+                return -1;
+            }
         }
     }
 
-    fprintf(af, "input_l_x_plus_axis = \"+0\"\n");
-    fprintf(af, "input_l_x_minus_axis = \"-0\"\n");
-    fprintf(af, "input_l_y_plus_axis = \"+1\"\n");
-    fprintf(af, "input_l_y_minus_axis = \"-1\"\n");
-    fprintf(af, "input_r_x_plus_axis = \"+2\"\n");
-    fprintf(af, "input_r_x_minus_axis = \"-2\"\n");
-    fprintf(af, "input_r_y_plus_axis = \"+3\"\n");
-    fprintf(af, "input_r_y_minus_axis = \"-3\"\n");
-
-    if (btn_l2[0]) fprintf(af, "input_menu_toggle_btn = \"%s\"\n", btn_l2);
-    if (btn_r2[0]) fprintf(af, "input_toggle_fast_forward_btn = \"%s\"\n", btn_r2);
-
-    if (ferror(af) || fclose(af) != 0) {
-        snprintf(err, err_cap, "input-config: failed writing %s", autoconfig_path);
-        kv_free(&store);
-        return -1;
-    }
-    (void)chmod(autoconfig_path, 0600);
     kv_free(&store);
     return 0;
 }

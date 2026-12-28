@@ -175,9 +175,10 @@ static void test_input_cfg(void) {
     char out1[256], out2[256], out3[256], err[256];
     fmt_check(out1, sizeof(out1), work, "/default");
     assert(write_retroarch_input_cfg(GIZLET_DEFAULT_INPUT_SH, out1, "/run/content", err, sizeof(err)) == 0);
-    char l1[512], a1[512];
+    char l1[512], a1[512], x1[512];
     fmt_check(l1, sizeof(l1), out1, "/launch.cfg");
     fmt_check(a1, sizeof(a1), out1, "/autoconfig/r36s_Gamepad.cfg");
+    fmt_check(x1, sizeof(x1), out1, "/autoconfig/Microsoft_X-Box_360_pad.cfg");
     assert_line(l1, "rgui_browser_directory = \"/run/content\"");
     assert_line(l1, "menu_swap_ok_cancel_buttons = \"false\"");
     assert_line(l1, "input_analog_deadzone = \"0.2\"");
@@ -200,14 +201,76 @@ static void test_input_cfg(void) {
     assert_line(l1, "input_frame_advance = \"nul\"");
     assert_line(l1, "input_reset = \"nul\"");
     assert_line(l1, "input_exit_emulator = \"nul\"");
+    assert_line(a1, "input_driver = \"udev\"");
+    assert_line(a1, "input_device = \"r36s_Gamepad\"");
+    assert_line(a1, "input_vendor_id = \"1\"");
+    assert_line(a1, "input_product_id = \"4488\"");
     assert_line(a1, "input_b_btn = \"0\"");
     assert_line(a1, "input_a_btn = \"1\"");
     assert_line(a1, "input_select_btn = \"8\"");
     assert_line(a1, "input_menu_toggle_btn = \"6\"");
     assert_line(a1, "input_toggle_fast_forward_btn = \"7\"");
+    assert_line(a1, "input_r_x_plus_axis = \"+2\"");
+    assert_line(a1, "input_r_y_plus_axis = \"+3\"");
     assert_absent_prefix(a1, "input_enable_hotkey_btn");
     assert_absent_prefix(a1, "input_l2_btn");
     assert_absent_prefix(a1, "input_r2_btn");
+
+    /*
+     * gizlet-inputd's virtual "Microsoft X-Box 360 pad" (vendor 1118 / product
+     * 654) uses Xbox 360 numbering: 11 keys reported -> south=0, east=1,
+     * north=2, west=3, L1=4, R1=5, select=6, start=7, L3=9, R3=10 (index 8 is
+     * never produced). D-pad is ABS_HAT0 -> h0up/...; right stick on 3/4;
+     * L2/R2 are analog +2/+5 and must go to the "_axis" bind slot.
+     */
+    assert_line(x1, "input_driver = \"udev\"");
+    assert_line(x1, "input_device = \"Microsoft X-Box 360 pad\"");
+    assert_line(x1, "input_vendor_id = \"1118\"");
+    assert_line(x1, "input_product_id = \"654\"");
+    /* Default payload: A=east(1), B=south(0), X=north(2), Y=west(3). */
+    assert_line(x1, "input_b_btn = \"0\"");
+    assert_line(x1, "input_a_btn = \"1\"");
+    assert_line(x1, "input_x_btn = \"2\"");
+    assert_line(x1, "input_y_btn = \"3\"");
+    assert_line(x1, "input_l_btn = \"4\"");
+    assert_line(x1, "input_r_btn = \"5\"");
+    assert_line(x1, "input_select_btn = \"6\"");
+    assert_line(x1, "input_start_btn = \"7\"");
+    assert_line(x1, "input_l3_btn = \"9\"");
+    assert_line(x1, "input_r3_btn = \"10\"");
+    assert_line(x1, "input_up_btn = \"h0up\"");
+    assert_line(x1, "input_down_btn = \"h0down\"");
+    assert_line(x1, "input_left_btn = \"h0left\"");
+    assert_line(x1, "input_right_btn = \"h0right\"");
+    assert_line(x1, "input_l_x_plus_axis = \"+0\"");
+    assert_line(x1, "input_l_y_plus_axis = \"+1\"");
+    assert_line(x1, "input_r_x_plus_axis = \"+3\"");
+    assert_line(x1, "input_r_y_plus_axis = \"+4\"");
+    assert_line(x1, "input_menu_toggle_axis = \"+2\"");
+    assert_line(x1, "input_toggle_fast_forward_axis = \"+5\"");
+    /* Index 8 is reserved: nothing on the virtual pad may bind to it. */
+    assert_absent_prefix(x1, "input_menu_toggle_btn");
+    assert_absent_prefix(x1, "input_toggle_fast_forward_btn");
+    assert_absent_prefix(x1, "input_enable_hotkey_btn");
+    assert_absent_prefix(x1, "input_l2_btn");
+    assert_absent_prefix(x1, "input_r2_btn");
+    assert_absent_prefix(x1, "input_l_x_plus_axis = \"+8\"");
+    {
+        /* No "_btn" on the virtual pad may be "8": the slot is reserved. */
+        char *content = read_entire_file(x1);
+        const char *p = content;
+        while (*p) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len > 5 && strncmp(p + len - 5, " = \"8\"", 5) == 0) {
+                fprintf(stderr, "Reserved index 8 bound in %s:\n%s", x1, content);
+                abort();
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        free(content);
+    }
 
     /* Swapped A/B flips menu_swap_ok_cancel_buttons without double-swapping autoconfig. */
     const char *swapped_sh =
@@ -231,12 +294,17 @@ static void test_input_cfg(void) {
         "GIZLET_DEADZONE_RIGHT=0.18\n";
     fmt_check(out2, sizeof(out2), work, "/swapped");
     assert(write_retroarch_input_cfg(swapped_sh, out2, "/run/content", err, sizeof(err)) == 0);
-    char l2[512], a2[512];
+    char l2[512], a2[512], x2[512];
     fmt_check(l2, sizeof(l2), out2, "/launch.cfg");
     fmt_check(a2, sizeof(a2), out2, "/autoconfig/r36s_Gamepad.cfg");
+    fmt_check(x2, sizeof(x2), out2, "/autoconfig/Microsoft_X-Box_360_pad.cfg");
     assert_line(l2, "menu_swap_ok_cancel_buttons = \"true\"");
     assert_line(a2, "input_b_btn = \"0\"");
     assert_line(a2, "input_a_btn = \"1\"");
+    /* Payload has A=south, B=east; swap flips them: A->east(1), B->south(0),
+     * matching the r36s table since both layouts number south/east 0/1. */
+    assert_line(x2, "input_a_btn = \"1\"");
+    assert_line(x2, "input_b_btn = \"0\"");
 
     /* Fn (guide) must never be mapped even if present in input payload. */
     const char *guide_sh =
@@ -247,9 +315,13 @@ static void test_input_cfg(void) {
         "GIZLET_DEADZONE_RIGHT=0.18\n";
     fmt_check(out3, sizeof(out3), work, "/guide");
     assert(write_retroarch_input_cfg(guide_sh, out3, "/run/content", err, sizeof(err)) == 0);
-    char a3[512];
+    char a3[512], x3[512];
     fmt_check(a3, sizeof(a3), out3, "/autoconfig/r36s_Gamepad.cfg");
+    fmt_check(x3, sizeof(x3), out3, "/autoconfig/Microsoft_X-Box_360_pad.cfg");
     assert_absent_prefix(a3, "input_menu_toggle_btn");
+    /* The virtual pad's L2 is a fixed analog axis, so guide never reaches it. */
+    assert_line(x3, "input_menu_toggle_axis = \"+2\"");
+    assert_absent_prefix(x3, "input_menu_toggle_btn");
 
     /* Validation errors must reject cleanly. */
     assert(write_retroarch_input_cfg("GIZLET_INPUT_VERSION=2\n", out3, "/run/content", err, sizeof(err)) != 0);
