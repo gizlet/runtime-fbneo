@@ -294,7 +294,7 @@ set -eu
         printf 'CONTENT_WRITABLE=0\n'
     fi
     /bin/cat /run/retroarch/launch.cfg > /save/captured_launch.cfg
-    /bin/cat /run/retroarch/autoconfig/r36s_Gamepad.cfg > /save/captured_autoconfig.cfg
+    /bin/cat "/run/retroarch/autoconfig/Microsoft X-Box 360 pad.cfg" > /save/captured_autoconfig.cfg
     /bin/cat /usr/share/gizlet-fbneo/gizlet.cfg > /save/captured_gizlet.cfg
 } > /save/probe_out.txt
 EOF
@@ -352,9 +352,9 @@ grep -Fxq 'input_enable_hotkey = "nul"' "$save/captured_launch.cfg" || fail "exp
 grep -Fxq 'input_pause_toggle = "nul"' "$save/captured_launch.cfg" || fail "expected input_pause_toggle = nul (no collision with KeyP Start)"
 grep -Fxq 'input_menu_toggle = "z"' "$save/captured_launch.cfg" || fail "expected L2 keyboard menu toggle"
 grep -Fxq 'input_toggle_fast_forward = "c"' "$save/captured_launch.cfg" || fail "expected R2 keyboard fast forward"
-grep -Fxq 'input_select_btn = "8"' "$save/captured_autoconfig.cfg" || fail "expected Select = Coin btn 8"
-grep -Fxq 'input_menu_toggle_btn = "6"' "$save/captured_autoconfig.cfg" || fail "expected L2 = Menu btn 6"
-grep -Fxq 'input_toggle_fast_forward_btn = "7"' "$save/captured_autoconfig.cfg" || fail "expected R2 = Fast Forward btn 7"
+grep -Fxq 'input_select_btn = "6"' "$save/captured_autoconfig.cfg" || fail "expected Select = Coin btn 8"
+grep -Fxq 'input_menu_toggle_axis = "+2"' "$save/captured_autoconfig.cfg" || fail "expected L2 = Menu btn 6"
+grep -Fxq 'input_toggle_fast_forward_axis = "+5"' "$save/captured_autoconfig.cfg" || fail "expected R2 = Fast Forward btn 7"
 if grep -q '^input_enable_hotkey_btn' "$save/captured_autoconfig.cfg"; then
     fail "unexpected input_enable_hotkey_btn in arcade autoconfig"
 fi
