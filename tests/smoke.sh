@@ -69,11 +69,26 @@ absolute=$(find "$rootfs" -type l -lname '/*')
 for req_doc in \
     usr/share/doc/retroarch/copyright \
     usr/share/doc/retroarch/COPYING \
+    usr/share/doc/retroarch-assets/copyright \
     usr/share/doc/libretro-fbneo/copyright \
     usr/share/doc/libretro-mame2003-plus/copyright \
     usr/share/doc/runtime-fbneo/copyright; do
     [ -s "$rootfs/$req_doc" ] || fail "missing copyright/license file $req_doc"
 done
+
+for font_bin in \
+    bitmap10x10_eng.bin bitmap10x10_chn.bin bitmap10x10_jpn.bin \
+    bitmap10x10_kor.bin bitmap10x10_rus.bin bitmap6x10_eng.bin bitmap6x10_lse.bin; do
+    f="$rootfs/usr/share/libretro/assets/rgui/font/$font_bin"
+    [ -s "$f" ] || fail "missing RGUI bitmap font $font_bin"
+    magic=$(head -c 6 "$f")
+    [ "$magic" = "#RZIPv" ] || fail "unexpected RGUI font header in $font_bin: $magic"
+done
+for font_txt in bitmap10x10_chn.txt bitmap10x10_jpn.txt bitmap10x10_kor.txt; do
+    [ -s "$rootfs/usr/share/libretro/assets/rgui/font/$font_txt" ] || fail "missing RGUI font notice $font_txt"
+done
+grep -Fxq 'assets_directory = "/usr/share/libretro/assets"' "$rootfs/usr/share/gizlet-fbneo/gizlet.cfg" || \
+    fail "gizlet.cfg missing assets_directory"
 
 step "Assemble Runtime 1 fixture and extract qemu-aarch64 from forky debs"
 rt1_unpack=$work/rt1_unpack
@@ -301,13 +316,20 @@ EOF
 chmod 0755 "$probe_root/usr/bin/retroarch"
 chmod -R a+rX "$probe_root"
 
+mkdir -p "$rt1/share/fonts"
+printf 'placeholder-ttf\n' > "$rt1/share/fonts/GizletSans-Regular.ttf"
+chmod 0644 "$rt1/share/fonts/GizletSans-Regular.ttf"
+
 PATH="$mock_bin:$PATH" \
     GIZLET_RUNTIME_1="$rt1" \
     GIZLET_RUNNER_ROOT="$probe_root" \
+    GIZLET_LANG="zh-CN" \
     "$launch_bin" run \
         --dir="$content" \
         --entry="roms/cps_test.7z" \
         --save="$save"
+
+rm -rf "$rt1/share/fonts"
 
 grep -Fq '/usr/lib/aarch64-linux-gnu/libretro/fbneo_libretro.so /run/content/roms/cps_test.7z' "$save/probe_out.txt" || {
     cat "$save/probe_out.txt" >&2
@@ -346,6 +368,9 @@ fi
 # Verify vertical arcade auto-rotation & arcade controls.
 grep -Fxq 'video_allow_rotate = "true"' "$save/captured_gizlet.cfg" || fail "missing video_allow_rotate = true"
 grep -Fxq 'video_rotation = "0"' "$save/captured_gizlet.cfg" || fail "missing video_rotation = 0"
+grep -Fxq 'assets_directory = "/usr/share/libretro/assets"' "$save/captured_gizlet.cfg" || fail "missing assets_directory in gizlet.cfg"
+grep -Fxq 'user_language = "12"' "$save/captured_launch.cfg" || fail "expected user_language = 12 for GIZLET_LANG=zh-CN"
+grep -Fxq 'video_font_path = "/data/device/runtime/1/share/fonts/GizletSans-Regular.ttf"' "$save/captured_launch.cfg" || fail "expected video_font_path for Runtime 1 GizletSans"
 grep -Fxq 'fbneo-vertical-mode = "disabled"' "$save/retroarch-core-options.cfg" || fail "missing fbneo-vertical-mode default"
 grep -Fxq 'mame2003-plus_tate_mode = "disabled"' "$save/retroarch-core-options.cfg" || fail "missing mame2003-plus_tate_mode default"
 grep -Fxq 'input_enable_hotkey = "nul"' "$save/captured_launch.cfg" || fail "expected input_enable_hotkey = nul for arcade"
@@ -391,6 +416,7 @@ EOF
         GIZLET_RUNTIME_1="$rt1" \
         GIZLET_RUNNER_ROOT="$rootfs" \
         GIZLET_APP_ID="io.test.${core_alias}" \
+        GIZLET_LANG="zh-CN" \
         "$launch_bin" run \
             --dir="$content" \
             --entry="roms/arcade_test.zip" \
@@ -410,6 +436,26 @@ EOF
         cat "$csave/logs/retroarch.log" >&2
         fail "real RetroArch (${core_alias}) did not load launch.cfg"
     }
+    ! grep -Fq 'Failed to append config' "$csave/logs/retroarch.log" || {
+        cat "$csave/logs/retroarch.log" >&2
+        fail "real RetroArch (${core_alias}) failed to append config"
+    }
+    ! grep -Eiq 'missing.*rgui|rgui.*missing|缺少.*rgui' "$csave/logs/retroarch.log" || {
+        cat "$csave/logs/retroarch.log" >&2
+        fail "real RetroArch (${core_alias}) reported missing RGUI fonts"
+    }
+    # fbneo runs through clean shutdown on the placeholder zip and persists
+    # retroarch.cfg; mame2003_plus exits early on invalid romsets before save.
+    if [ "$core_alias" = "fbneo" ]; then
+        grep -Fxq 'assets_directory = "/usr/share/libretro/assets"' "$csave/retroarch.cfg" || {
+            grep -E 'assets_directory|user_language' "$csave/retroarch.cfg" >&2 || true
+            fail "real RetroArch (${core_alias}) did not persist assets_directory"
+        }
+        grep -Fxq 'user_language = "12"' "$csave/retroarch.cfg" || {
+            grep -E 'assets_directory|user_language' "$csave/retroarch.cfg" >&2 || true
+            fail "real RetroArch (${core_alias}) did not persist user_language = 12"
+        }
+    fi
     grep -Fq 'Loading dynamic libretro core from:' "$csave/logs/retroarch.log" || {
         cat "$csave/logs/retroarch.log" >&2
         fail "real RetroArch (${core_alias}) did not load libretro core"

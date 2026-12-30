@@ -51,12 +51,15 @@ notice="$dist/sources/io.gizlet.runtime-fbneo-$version-NOTICE.md"
 src_tar="$dist/sources/io.gizlet.runtime-fbneo-$version-source.tar"
 [ -s "$notice" ] || fail "missing NOTICE.md"
 [ -s "$src_tar" ] || fail "missing -source.tar"
+grep -Fq 'retroarch-assets' "$notice" || fail "NOTICE.md missing retroarch-assets"
 python3 - "$src_tar" <<'PY'
 import sys, tarfile
 with tarfile.open(sys.argv[1], "r:*") as tf:
     names = set(tf.getnames())
 assert any("fbneo-" in n and n.endswith(".tar.gz") for n in names), "missing FBNeo upstream tarball in -source.tar"
 assert any("mame2003-plus-" in n and n.endswith(".tar.gz") for n in names), "missing MAME 2003-Plus upstream tarball in -source.tar"
+assert "assets/retroarch-assets-v1.22.0/rgui/font/bitmap10x10_chn.bin" in names, "missing RGUI font assets in -source.tar"
+assert "assets/retroarch-assets-v1.22.0/COPYING" in names, "missing retroarch-assets COPYING in -source.tar"
 assert any("retroarch_" in n and n.endswith(".dsc") for n in names), "missing retroarch Debian source in -source.tar"
 assert any("glibc_" in n and n.endswith(".dsc") for n in names), "missing glibc Debian source in -source.tar"
 PY
