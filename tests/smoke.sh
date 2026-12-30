@@ -192,7 +192,7 @@ fi
 ra_run="$cpu $ld_so --library-path $lib_path $rootfs/usr/bin/retroarch"
 $ra_run --version 2>&1 | grep -q '1\.22\.2' || { $ra_run --version; fail "unexpected retroarch version"; }
 $ra_run --features > "$work/features.txt" 2>&1
-for feature in KMS EGL OpenGLES UDEV ALSA FreeType; do
+for feature in KMS EGL OpenGLES UDEV ALSA FreeType Netplay; do
     grep -Eq "^[[:space:]]*$feature[[:space:]]+-.*: yes$" "$work/features.txt" || {
         cat "$work/features.txt" >&2
         fail "RetroArch lacks $feature"

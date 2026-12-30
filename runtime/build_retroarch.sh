@@ -21,7 +21,7 @@ chroot "$sysroot" /usr/bin/env -i \
 
         LDFLAGS="-Wl,--as-needed" ./configure --prefix=/usr \
             --disable-x11 --disable-wayland --disable-qt --disable-sdl --disable-sdl2 \
-            --disable-ffmpeg --disable-networking --disable-ssl --disable-builtinmbedtls \
+            --disable-ffmpeg --disable-ssl --disable-builtinmbedtls \
             --disable-builtinbearssl --disable-builtinflac --disable-builtinzlib \
             --disable-builtinglslang --disable-pulse --disable-jack --disable-pipewire \
             --disable-oss --disable-v4l2 --disable-libusb --disable-dbus --disable-vulkan \
@@ -52,7 +52,7 @@ chroot "$sysroot" /usr/bin/env -i \
 
         ./retroarch --version | grep -q "1\.22\.2" || { ./retroarch --version >&2; exit 1; }
         ./retroarch --features > /tmp/features.txt 2>&1
-        for feature in KMS EGL OpenGLES UDEV ALSA FreeType; do
+        for feature in KMS EGL OpenGLES UDEV ALSA FreeType Netplay; do
             grep -Eq "^[[:space:]]*$feature[[:space:]]+-.*: yes$" /tmp/features.txt || {
                 echo "RetroArch lacks $feature" >&2
                 cat /tmp/features.txt >&2
