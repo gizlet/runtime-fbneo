@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Collects SHA-256 verified Debian + upstream core sources and packaging files into *-source.tar.
+"""Collects SHA-256 verified Debian, upstream core, and RGUI font sources and packaging files into *-source.tar.
 
-Usage: sources.py SOURCES_LOCK UPSTREAM_JSON VERSION OUTPUT_TAR
+Usage: sources.py SOURCES_LOCK UPSTREAM_JSON RGUI_FONTS_LOCK VERSION OUTPUT_TAR
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from typing import Optional
 from urllib.request import Request, urlopen
 
 SNAPSHOT_URL = "https://snapshot.debian.org/archive/debian/{snapshot}/{path}"
@@ -31,7 +32,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def find_bazel_cached_file(project: Path, filename: str, checksum: str) -> Path | None:
+def find_bazel_cached_file(project: Path, filename: str, checksum: str) -> Optional[Path]:
     bazel = os.environ.get("BAZEL", "bazel")
     try:
         out = subprocess.run(
@@ -94,22 +95,25 @@ def should_include_packaging(rel: Path) -> bool:
 
 
 def main() -> None:
-    if len(sys.argv) != 5:
-        sys.exit(f"usage: {sys.argv[0]} SOURCES_LOCK UPSTREAM_JSON VERSION OUTPUT_TAR")
+    if len(sys.argv) != 6:
+        sys.exit(f"usage: {sys.argv[0]} SOURCES_LOCK UPSTREAM_JSON RGUI_FONTS_LOCK VERSION OUTPUT_TAR")
 
     lock_path = Path(sys.argv[1])
     upstream_path = Path(sys.argv[2])
-    version = sys.argv[3]
-    output_tar = Path(sys.argv[4])
+    rgui_fonts_path = Path(sys.argv[3])
+    version = sys.argv[4]
+    output_tar = Path(sys.argv[5])
     project = Path(__file__).resolve().parent.parent
     cache_dir = project / ".cache" / "sources"
 
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     upstream = json.loads(upstream_path.read_text(encoding="utf-8"))["upstream"]
+    rgui_fonts = json.loads(rgui_fonts_path.read_text(encoding="utf-8"))
     snapshot = lock["snapshot"]
 
     debian_tasks = []
     upstream_tasks = []
+    asset_tasks = []
     sources_list_lines = []
 
     for src in lock["sources"]:
@@ -122,11 +126,26 @@ def main() -> None:
         sources_list_lines.append(f"upstream:{u['name']}={u['commit']}\n")
         upstream_tasks.append((u["url"], u["sha256"], cache_dir / "upstream" / u["filename"]))
 
+    asset_prefix = f"assets/{rgui_fonts['name']}-{rgui_fonts['version']}"
+    sources_list_lines.append(f"assets:{rgui_fonts['name']}={rgui_fonts['version']} ({rgui_fonts['commit']})\n")
+    for item in rgui_fonts["files"]:
+        asset_tasks.append((
+            rgui_fonts["base_url"] + item["path"],
+            item["sha256"],
+            cache_dir / "rgui-fonts" / item["filename"],
+            f"{asset_prefix}/{item['path']}",
+        ))
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         deb_futs = [pool.submit(fetch_verified, url, sha, dest, project) for url, sha, dest in debian_tasks]
         up_futs = [pool.submit(fetch_verified, url, sha, dest, project) for url, sha, dest in upstream_tasks]
+        asset_futs = [
+            (arcname, pool.submit(fetch_verified, url, sha, dest, project))
+            for url, sha, dest, arcname in asset_tasks
+        ]
         downloaded_debian = sorted(f.result() for f in deb_futs)
         downloaded_upstream = sorted(f.result() for f in up_futs)
+        downloaded_assets = sorted((arcname, f.result()) for arcname, f in asset_futs)
 
     sources_list_path = cache_dir / "sources.list"
     sources_list_path.write_text("".join(sorted(sources_list_lines)), encoding="utf-8")
@@ -138,6 +157,8 @@ def main() -> None:
             archive.add(path, arcname=f"sources/{path.name}")
         for path in downloaded_upstream:
             archive.add(path, arcname=f"upstream/{path.name}")
+        for arcname, path in downloaded_assets:
+            archive.add(path, arcname=arcname)
         for path in sorted(project.rglob("*")):
             if path.is_symlink() or not path.is_file():
                 continue

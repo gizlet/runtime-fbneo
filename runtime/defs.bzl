@@ -186,6 +186,8 @@ def _retroarch_runtime_impl(ctx):
     }
     for deb in ctx.files.runtime_debs:
         inputs[deb] = "debs/" + deb.basename
+    for asset in ctx.files.rgui_fonts:
+        inputs[asset] = "assets/" + asset.basename
     krun_action(
         ctx,
         root_disk = ctx.file.root,
@@ -204,6 +206,7 @@ retroarch_runtime = rule(
     implementation = _retroarch_runtime_impl,
     attrs = KRUN_ATTRS | {
         "runtime_debs": attr.label(mandatory = True, allow_files = [".deb"]),
+        "rgui_fonts": attr.label(mandatory = True, allow_files = True),
         "retroarch": attr.label(mandatory = True, allow_single_file = True),
         "fbneo": attr.label(mandatory = True, allow_single_file = True),
         "mame2003_plus": attr.label(mandatory = True, allow_single_file = True),

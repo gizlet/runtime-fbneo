@@ -10,7 +10,7 @@
 | `MODULE.bazel` | Pins `@gizlet_os`, `@fbneo_src`, `@mame2003_plus_src`, and Debian `forky` (`20261208T000000Z`) |
 | `src/` | Static C11 ARM64 container launcher (`cli.c`, `bios.c`, `input_cfg.c`, `container.c`, `main.c`) and unit tests (`test_runner.c`) |
 | `config/` | `gizlet.cfg` (enforced drivers, vertical auto-rotation, isolated paths), `defaults.cfg`, `core-options.cfg` |
-| `runtime/` | Bazel `krun_action` rules, Debian/upstream locks (`upstream.json`, `*_packages.lock.json`, `sources.lock.json`), and build scripts (`build_retroarch.sh`, `build_fbneo.sh`, `build_mame2003_plus.sh`, `build_launcher.sh`, `build_runtime.sh`) |
+| `runtime/` | Bazel `krun_action` rules, Debian/upstream/RGUI-font locks (`upstream.json`, `rgui_fonts.{bzl,lock.json}`, `*_packages.lock.json`, `sources.lock.json`), and build scripts (`build_retroarch.sh`, `build_fbneo.sh`, `build_mame2003_plus.sh`, `build_launcher.sh`, `build_runtime.sh`) |
 | `tests/` | `dlopen_probe.c`, VM smoke suite (`smoke.sh`), and ARM64 Linux host `.gzl` smoke suite (`host_smoke.sh`) |
 | `scripts/` | `dev.sh`, `ci.sh`, `manifest.py`, `notice.py`, `pack.py`, `sources.py` |
 
@@ -29,4 +29,5 @@
 - Keep `system_directory = "/save/system"` and stage read-only BIOS symlinks from `/run/content/bios/` and `/run/content/` only when absent in `/save/system`, using `O_NOFOLLOW`/`AT_SYMLINK_NOFOLLOW` to block symlink traversal; validate `--entry` stays within `--dir` via `realpath`.
 - Keep arcade input defaults consistent with `gizlet input resolve --sh`: `Fn` (`guide`) unbound for Gizlet OS, `Select` as Coin (no hotkey hijacking), `L2` for Quick Menu, `R2` for Fast Forward.
 - Run unprivileged (UID 20001+, `NoNewPrivs=1`, no `/dev/uinput`), isolate writable state in `GIZLET_SAVE_DIR`, bind `/run/pipewire` read-only with PipeWire env vars, and reap all child processes on `SIGTERM`/`SIGINT`.
-- Never commit copyrighted ROMs, BIOS files, or credentials. Ship `NOTICE.md` and `dist/sources/*-source.tar` containing both upstream core tarballs and all Debian sources.
+- Ship pinned `libretro/retroarch-assets` `rgui/font/` bitmap fonts under `/usr/share/libretro/assets/rgui/font/` (`assets_directory = "/usr/share/libretro/assets"`), sync `GIZLET_LANG` to RetroArch `user_language`, and point `video_font_path` at Runtime 1's `GizletSans-Regular.ttf` when present for CJK OSD notifications.
+- Never commit copyrighted ROMs, BIOS files, or credentials. Ship `NOTICE.md` and `dist/sources/*-source.tar` containing upstream core tarballs, pinned RGUI font assets, and all Debian sources.

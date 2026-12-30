@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Writes NOTICE.md for io.gizlet.runtime-fbneo from sources.lock.json, upstream.json, and runtime docs.
+"""Writes NOTICE.md for io.gizlet.runtime-fbneo from sources.lock.json, upstream.json, rgui_fonts.lock.json, and runtime docs.
 
-Usage: notice.py SOURCES_LOCK UPSTREAM_JSON DOC_DIR VERSION OUTPUT_MD
+Usage: notice.py SOURCES_LOCK UPSTREAM_JSON RGUI_FONTS_LOCK DOC_DIR VERSION OUTPUT_MD
 """
 
 import json
@@ -24,14 +24,16 @@ def licenses(doc_dir: Path, package: str) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) != 6:
-        sys.exit(f"usage: {sys.argv[0]} SOURCES_LOCK UPSTREAM_JSON DOC_DIR VERSION OUTPUT_MD")
+    if len(sys.argv) != 7:
+        sys.exit(f"usage: {sys.argv[0]} SOURCES_LOCK UPSTREAM_JSON RGUI_FONTS_LOCK DOC_DIR VERSION OUTPUT_MD")
 
-    sources_lock_path, upstream_path, doc_dir, version, output = (
-        Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+    sources_lock_path, upstream_path, rgui_fonts_path, doc_dir, version, output = (
+        Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]),
+        Path(sys.argv[4]), sys.argv[5], Path(sys.argv[6]),
     )
     lock = json.loads(sources_lock_path.read_text(encoding="utf-8"))
     upstream = json.loads(upstream_path.read_text(encoding="utf-8"))["upstream"]
+    rgui_fonts = json.loads(rgui_fonts_path.read_text(encoding="utf-8"))
     snapshot = lock["snapshot"]
     sources = lock["sources"]
     release = f"https://github.com/gizlet/runtime-fbneo/releases/tag/v{version}"
@@ -66,6 +68,10 @@ def main() -> None:
     ]
     for u in upstream:
         lines.append(f"| {u['display_name']} | {u['repo']} | `{u['commit']}` | {u['license']} |")
+    lines.append(
+        f"| RetroArch RGUI bitmap fonts (`{rgui_fonts['name']}` {rgui_fonts['version']}) "
+        f"| {rgui_fonts['repo']} | `{rgui_fonts['commit']}` | {rgui_fonts['license']} |"
+    )
 
     lines += [
         "",
@@ -73,7 +79,8 @@ def main() -> None:
         "",
         f"The complete corresponding source is attached to {release} as",
         f"`io.gizlet.runtime-fbneo-{version}-source.tar`: both pinned upstream core tarballs",
-        "(`fbneo-*.tar.gz` and `mame2003-plus-*.tar.gz`), every Debian source package listed below",
+        "(`fbneo-*.tar.gz` and `mame2003-plus-*.tar.gz`), the pinned `retroarch-assets`",
+        "RGUI bitmap fonts and notices, every Debian source package listed below",
         "(including `retroarch`, `libretro-core-info`, runtime libraries, and `glibc` for static",
         "`bin/launch`), together with this repository's packaging scripts, C runner sources, and",
         "Bazel/Debian lockfiles.",
