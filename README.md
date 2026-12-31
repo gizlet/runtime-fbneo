@@ -24,8 +24,9 @@ bin/launch --version | --help
   - `Fn` (`guide`): reserved for Gizlet OS (never bound)
   - `Select`: Coin (`input_select_btn`, not hijacked as a hotkey modifier)
   - `L2`: RetroArch Quick Menu
-  - `R2`: Fast Forward
+  - `R2`: Fast Forward (hold)
   - `A / B / X / Y / L1 / R1`: 4-button Neo Geo & 6-button CPS action buttons
+- **LAN-only Netplay & local command interface**: RetroArch is compiled with networking (`Netplay` + `Network Command` + `READ_CORE_RAM`) and without TLS. `config/gizlet.cfg` disables public lobby announcements, UPnP/NAT traversal, MitM relay, and RetroAchievements cloud login so devices connect directly over the local subnet or `gizlet-lan` (`defaults.cfg` sets `menu_show_advanced_settings = "true"`).
 
 ## Packaging a runner-based arcade app
 

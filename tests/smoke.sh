@@ -89,6 +89,16 @@ for font_txt in bitmap10x10_chn.txt bitmap10x10_jpn.txt bitmap10x10_kor.txt; do
 done
 grep -Fxq 'assets_directory = "/usr/share/libretro/assets"' "$rootfs/usr/share/gizlet-fbneo/gizlet.cfg" || \
     fail "gizlet.cfg missing assets_directory"
+for cfg_line in \
+    'netplay_public_announce = "false"' \
+    'netplay_nat_traversal = "false"' \
+    'netplay_use_mitm_server = "false"' \
+    'cheevos_enable = "false"'; do
+    grep -Fxq "$cfg_line" "$rootfs/usr/share/gizlet-fbneo/gizlet.cfg" || \
+        fail "gizlet.cfg missing $cfg_line"
+done
+grep -Fxq 'menu_show_advanced_settings = "true"' "$rootfs/usr/share/gizlet-fbneo/defaults.cfg" || \
+    fail "defaults.cfg missing menu_show_advanced_settings = true"
 
 step "Assemble Runtime 1 fixture and extract qemu-aarch64 from forky debs"
 rt1_unpack=$work/rt1_unpack
@@ -192,12 +202,22 @@ fi
 ra_run="$cpu $ld_so --library-path $lib_path $rootfs/usr/bin/retroarch"
 $ra_run --version 2>&1 | grep -q '1\.22\.2' || { $ra_run --version; fail "unexpected retroarch version"; }
 $ra_run --features > "$work/features.txt" 2>&1
-for feature in KMS EGL OpenGLES UDEV ALSA FreeType; do
+for feature in KMS EGL OpenGLES UDEV ALSA FreeType Netplay; do
     grep -Eq "^[[:space:]]*$feature[[:space:]]+-.*: yes$" "$work/features.txt" || {
         cat "$work/features.txt" >&2
         fail "RetroArch lacks $feature"
     }
 done
+grep -Eq '^[[:space:]]*Network Command[[:space:]]+-.*: yes$' "$work/features.txt" || {
+    cat "$work/features.txt" >&2
+    fail "RetroArch lacks Network Command"
+}
+if grep -Eq '^[[:space:]]*SSL[[:space:]]+-.*: yes$' "$work/features.txt"; then
+    cat "$work/features.txt" >&2
+    fail "RetroArch unexpectedly enabled SSL"
+fi
+grep -aFq 'READ_CORE_RAM' "$rootfs/usr/bin/retroarch" || \
+    fail "RetroArch lacks READ_CORE_RAM"
 
 step "Verify container launch, .zip/.7z pass-through, shared BIOS staging, vertical rotation, and arcade controls"
 content=$work/content
@@ -369,6 +389,10 @@ fi
 grep -Fxq 'video_allow_rotate = "true"' "$save/captured_gizlet.cfg" || fail "missing video_allow_rotate = true"
 grep -Fxq 'video_rotation = "0"' "$save/captured_gizlet.cfg" || fail "missing video_rotation = 0"
 grep -Fxq 'assets_directory = "/usr/share/libretro/assets"' "$save/captured_gizlet.cfg" || fail "missing assets_directory in gizlet.cfg"
+grep -Fxq 'netplay_public_announce = "false"' "$save/captured_gizlet.cfg" || fail "missing netplay_public_announce = false"
+grep -Fxq 'netplay_nat_traversal = "false"' "$save/captured_gizlet.cfg" || fail "missing netplay_nat_traversal = false"
+grep -Fxq 'netplay_use_mitm_server = "false"' "$save/captured_gizlet.cfg" || fail "missing netplay_use_mitm_server = false"
+grep -Fxq 'cheevos_enable = "false"' "$save/captured_gizlet.cfg" || fail "missing cheevos_enable = false"
 grep -Fxq 'user_language = "12"' "$save/captured_launch.cfg" || fail "expected user_language = 12 for GIZLET_LANG=zh-CN"
 grep -Fxq 'video_font_path = "/data/device/runtime/1/share/fonts/GizletSans-Regular.ttf"' "$save/captured_launch.cfg" || fail "expected video_font_path for Runtime 1 GizletSans"
 grep -Fxq 'fbneo-vertical-mode = "disabled"' "$save/retroarch-core-options.cfg" || fail "missing fbneo-vertical-mode default"
@@ -376,10 +400,14 @@ grep -Fxq 'mame2003-plus_tate_mode = "disabled"' "$save/retroarch-core-options.c
 grep -Fxq 'input_enable_hotkey = "nul"' "$save/captured_launch.cfg" || fail "expected input_enable_hotkey = nul for arcade"
 grep -Fxq 'input_pause_toggle = "nul"' "$save/captured_launch.cfg" || fail "expected input_pause_toggle = nul (no collision with KeyP Start)"
 grep -Fxq 'input_menu_toggle = "z"' "$save/captured_launch.cfg" || fail "expected L2 keyboard menu toggle"
-grep -Fxq 'input_toggle_fast_forward = "c"' "$save/captured_launch.cfg" || fail "expected R2 keyboard fast forward"
-grep -Fxq 'input_select_btn = "6"' "$save/captured_autoconfig.cfg" || fail "expected Select = Coin btn 8"
-grep -Fxq 'input_menu_toggle_axis = "+2"' "$save/captured_autoconfig.cfg" || fail "expected L2 = Menu btn 6"
-grep -Fxq 'input_toggle_fast_forward_axis = "+5"' "$save/captured_autoconfig.cfg" || fail "expected R2 = Fast Forward btn 7"
+grep -Fxq 'input_hold_fast_forward = "c"' "$save/captured_launch.cfg" || fail "expected R2 keyboard hold fast forward"
+grep -Fxq 'input_toggle_fast_forward = "nul"' "$save/captured_launch.cfg" || fail "expected input_toggle_fast_forward = nul"
+grep -Fxq 'input_select_btn = "6"' "$save/captured_autoconfig.cfg" || fail "expected Select = Coin btn 6"
+grep -Fxq 'input_menu_toggle_axis = "+2"' "$save/captured_autoconfig.cfg" || fail "expected L2 = Menu axis +2"
+grep -Fxq 'input_hold_fast_forward_axis = "+5"' "$save/captured_autoconfig.cfg" || fail "expected R2 = Hold Fast Forward axis +5"
+if grep -q '^input_toggle_fast_forward' "$save/captured_autoconfig.cfg"; then
+    fail "unexpected input_toggle_fast_forward in arcade autoconfig"
+fi
 if grep -q '^input_enable_hotkey_btn' "$save/captured_autoconfig.cfg"; then
     fail "unexpected input_enable_hotkey_btn in arcade autoconfig"
 fi
