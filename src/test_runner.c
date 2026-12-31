@@ -195,7 +195,8 @@ static void test_input_cfg(void) {
     assert_line(l1, "input_player1_r2 = \"nul\"");
     assert_line(l1, "input_enable_hotkey = \"nul\"");
     assert_line(l1, "input_menu_toggle = \"z\"");
-    assert_line(l1, "input_toggle_fast_forward = \"c\"");
+    assert_line(l1, "input_hold_fast_forward = \"c\"");
+    assert_line(l1, "input_toggle_fast_forward = \"nul\"");
     assert_line(l1, "input_pause_toggle = \"nul\"");
     assert_line(l1, "input_toggle_slowmotion = \"nul\"");
     assert_line(l1, "input_hold_slowmotion = \"nul\"");
@@ -214,7 +215,8 @@ static void test_input_cfg(void) {
     assert_line(a1, "input_x_btn = \"3\"");
     assert_line(a1, "input_select_btn = \"6\"");
     assert_line(a1, "input_menu_toggle_axis = \"+2\"");
-    assert_line(a1, "input_toggle_fast_forward_axis = \"+5\"");
+    assert_line(a1, "input_hold_fast_forward_axis = \"+5\"");
+    assert_absent_prefix(a1, "input_toggle_fast_forward");
     assert_absent_prefix(a1, "input_enable_hotkey_btn");
     assert_absent_prefix(a1, "input_l2_");
     assert_absent_prefix(a1, "input_r2_");

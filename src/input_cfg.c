@@ -607,8 +607,9 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
 
     /*
      * Arcade keyboard layout: Select is Coin (input_player1_select), L2 toggles
-     * RetroArch Quick Menu, R2 toggles Fast Forward, and no hotkey modifier is
-     * required so Coin never interferes with menu/fast-forward or 6-button play.
+     * RetroArch Quick Menu, R2 holds Fast Forward (momentary, so accidental
+     * taps cannot latch fast-forward on during gameplay or Netplay), and no
+     * hotkey modifier is required so Coin never interferes with 6-button play.
      */
     static const struct {
         const char *ra_opt;
@@ -650,7 +651,7 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
     fprintf(lf, "input_player1_r2 = \"nul\"\n");
     fprintf(lf, "input_enable_hotkey = \"nul\"\n");
     fprintf(lf, "input_menu_toggle = \"%s\"\n", key_l2);
-    fprintf(lf, "input_toggle_fast_forward = \"%s\"\n", key_r2);
+    fprintf(lf, "input_hold_fast_forward = \"%s\"\n", key_r2);
     /*
      * With input_enable_hotkey disabled so L2/R2 work directly without a
      * modifier, explicitly unbind RetroArch's default single-key hotkeys
@@ -667,7 +668,7 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
         "input_state_slot_increase",
         "input_state_slot_decrease",
         "input_rewind",
-        "input_hold_fast_forward",
+        "input_toggle_fast_forward",
         "input_hold_slowmotion",
         "input_toggle_slowmotion",
         "input_frame_advance",
@@ -750,9 +751,9 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
      * Arcade gamepad layout:
      *   - Fn (guide) is reserved for Gizlet OS (never emitted).
      *   - Select is Coin (input_select_btn), not input_enable_hotkey_btn.
-     *   - L2 is Quick Menu (input_menu_toggle_axis), R2 is Fast Forward
-     *     (input_toggle_fast_forward_axis), omitted from input_l2/r2 so
-     *     they do not double-trigger core actions.
+     *   - L2 is Quick Menu (input_menu_toggle_axis), R2 is Hold Fast Forward
+     *     (input_hold_fast_forward_axis), omitted from input_l2/r2 so
+     *     they do not double-trigger core actions or latch on accidental tap.
      */
     const struct {
         const char *opt;
@@ -787,7 +788,7 @@ int write_retroarch_input_cfg(const char *sh_text, const char *out_dir,
     fprintf(af, "input_r_y_minus_axis = \"-4\"\n");
 
     emit_pad_bind(af, "input_menu_toggle", btn_l2);
-    emit_pad_bind(af, "input_toggle_fast_forward", btn_r2);
+    emit_pad_bind(af, "input_hold_fast_forward", btn_r2);
 
     if (ferror(af) || fclose(af) != 0) {
         snprintf(err, err_cap, "input-config: failed writing %s", autoconfig_path);
